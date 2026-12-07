@@ -29,7 +29,7 @@ from collections import deque
 import docker
 from uptime_kuma_api import MonitorType, UptimeKumaApi
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 # The helper writes this text in the description of each monitor and group
 # that it creates. The helper moves or deletes only items with this text.
@@ -243,14 +243,24 @@ def find_docker_host_id(api):
     )
 
 
-def run_sync(s):
-    """Do one sync. Return a summary dict. Raise an error if the sync fails."""
+def run_sync(s, progress=None):
+    """Do one sync. Return a summary dict. Raise an error if the sync fails.
+
+    progress(stage, percent) is optional. It reports the progress of the sync.
+    """
+    report = progress or (lambda stage, percent: None)
+
+    def span(stage, low, high, done, total):
+        """Report a percent between low and high. total = 0 means that the stage is complete."""
+        report(stage, high if not total else low + (high - low) * done / total)
+
     if not (KUMA_URL and KUMA_USERNAME and KUMA_PASSWORD):
         raise RuntimeError("KUMA_URL, KUMA_USERNAME and KUMA_PASSWORD are required.")
 
     dry = s["dry_run"]
     summary = {"added": 0, "moved": 0, "deleted": 0, "groups": 0}
 
+    report("Reading Docker containers", 0)
     client = docker.from_env()
     try:
         containers = client.containers.list(all=True)
@@ -267,11 +277,13 @@ def run_sync(s):
             return None
         return folder_map.get(container) or s["ungrouped_group"] or None
 
+    report("Connecting to Uptime Kuma", 10)
     api = UptimeKumaApi(KUMA_URL, timeout=30)
     try:
         api.login(KUMA_USERNAME, KUMA_PASSWORD)
         host_id = find_docker_host_id(api)
         monitors = api.get_monitors()
+        report("Connecting to Uptime Kuma", 25)
 
         group_ids = {m["name"]: m["id"] for m in monitors if m["type"] == MonitorType.GROUP}
         managed_groups = {
@@ -303,60 +315,67 @@ def run_sync(s):
             return group_ids[name]
 
         # 1. Add the missing monitors.
-        for name in sorted(wanted - existing.keys()):
+        to_add = sorted(wanted - existing.keys())
+        span("Adding monitors", 25, 60, 0, len(to_add))
+        for i, name in enumerate(to_add, 1):
             gname = desired_name(name)
             gid = ensure_group(gname)
             where = f' in group "{gname}"' if gname else ""
             if dry:
                 log.info('[dry run] Would add monitor for "%s"%s.', name, where)
-                summary["added"] += 1
-                continue
-            kwargs = dict(
-                type=MonitorType.DOCKER,
-                name=name,
-                docker_container=name,
-                docker_host=host_id,
-                interval=s["monitor_interval"],
-                maxretries=s["monitor_retries"],
-                description=MARKER,
-            )
-            if gid is not None:
-                kwargs["parent"] = gid
-            api.add_monitor(**kwargs)
+            else:
+                kwargs = dict(
+                    type=MonitorType.DOCKER,
+                    name=name,
+                    docker_container=name,
+                    docker_host=host_id,
+                    interval=s["monitor_interval"],
+                    maxretries=s["monitor_retries"],
+                    description=MARKER,
+                )
+                if gid is not None:
+                    kwargs["parent"] = gid
+                api.add_monitor(**kwargs)
+                log.info('Added monitor for "%s"%s.', name, where)
             summary["added"] += 1
-            log.info('Added monitor for "%s"%s.', name, where)
+            span("Adding monitors", 25, 60, i, len(to_add))
 
         # 2. Move monitors that the helper created to the correct group.
-        if s["folder_groups"]:
-            for name, m in sorted(existing.items()):
-                if name not in wanted or m.get("description") != MARKER:
-                    continue
-                gname = desired_name(name)
-                current = m.get("parent")
-                if gname is None and current not in managed_groups:
-                    continue  # Do not touch a group that the helper did not create.
+        candidates = [
+            (name, m) for name, m in sorted(existing.items())
+            if s["folder_groups"] and name in wanted and m.get("description") == MARKER
+        ]
+        span("Moving monitors", 60, 80, 0, len(candidates))
+        for i, (name, m) in enumerate(candidates, 1):
+            gname = desired_name(name)
+            current = m.get("parent")
+            # Do not touch a group that the helper did not create.
+            if not (gname is None and current not in managed_groups):
                 gid = ensure_group(gname)
-                if current == gid and not (dry and gname and gid is None):
-                    continue
-                where = f'group "{gname}"' if gname else "no group"
-                if dry:
-                    log.info('[dry run] Would move monitor "%s" to %s.', name, where)
-                else:
-                    api.edit_monitor(m["id"], parent=gid)
-                    log.info('Moved monitor "%s" to %s.', name, where)
-                summary["moved"] += 1
+                if not (current == gid and not (dry and gname and gid is None)):
+                    where = f'group "{gname}"' if gname else "no group"
+                    if dry:
+                        log.info('[dry run] Would move monitor "%s" to %s.', name, where)
+                    else:
+                        api.edit_monitor(m["id"], parent=gid)
+                        log.info('Moved monitor "%s" to %s.', name, where)
+                    summary["moved"] += 1
+            span("Moving monitors", 60, 80, i, len(candidates))
 
         # 3. Optional: delete monitors of containers that no longer exist.
-        if s["remove_missing"]:
-            for name, m in sorted(existing.items()):
-                if name in all_names or m.get("description") != MARKER:
-                    continue
-                if dry:
-                    log.info('[dry run] Would delete monitor for "%s".', name)
-                else:
-                    api.delete_monitor(m["id"])
-                    log.info('Deleted monitor for removed container "%s".', name)
-                summary["deleted"] += 1
+        doomed = [
+            (name, m) for name, m in sorted(existing.items())
+            if s["remove_missing"] and name not in all_names and m.get("description") == MARKER
+        ]
+        span("Deleting monitors", 80, 95, 0, len(doomed))
+        for i, (name, m) in enumerate(doomed, 1):
+            if dry:
+                log.info('[dry run] Would delete monitor for "%s".', name)
+            else:
+                api.delete_monitor(m["id"])
+                log.info('Deleted monitor for removed container "%s".', name)
+            summary["deleted"] += 1
+            span("Deleting monitors", 80, 95, i, len(doomed))
     finally:
         api.disconnect()
 
@@ -372,7 +391,10 @@ class Worker:
         self.trigger = threading.Event()
         self.lock = threading.Lock()
         self.interval = load_settings()["sync_interval"]
-        self.state = {"running": False, "last_run": None, "ok": None, "message": "No sync yet."}
+        self.state = {
+            "running": False, "last_run": None, "finished_at": None, "ok": None,
+            "message": "No sync yet.", "stage": "", "percent": 0,
+        }
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True, name="sync-worker").start()
@@ -392,22 +414,29 @@ class Worker:
                 self._run()
                 last = time.time()
 
+    def _progress(self, stage, percent):
+        self.state.update(stage=stage, percent=int(percent))
+
     def _run(self):
         if not self.lock.acquire(blocking=False):
             return
-        self.state["running"] = True
+        self.state.update(running=True, ok=None, stage="Starting", percent=0, message="Sync is running.")
         try:
             settings = load_settings()
             self.interval = settings["sync_interval"]
-            summary = run_sync(settings)
+            summary = run_sync(settings, self._progress)
             self.state.update(
-                ok=True,
+                ok=True, stage="Done", percent=100,
                 message="{added} added, {moved} moved, {deleted} deleted, {groups} groups created.".format(**summary)
                 + (" (dry run)" if settings["dry_run"] else ""),
             )
         except Exception as exc:  # Keep the loop alive. Try again at the next interval.
             log.error("Sync failed: %s", exc)
-            self.state.update(ok=False, message=f"Sync failed: {exc}")
+            self.state.update(ok=False, stage="Failed", message=f"Sync failed: {exc}")
         finally:
-            self.state.update(running=False, last_run=time.strftime("%Y-%m-%d %H:%M:%S"))
+            self.state.update(
+                running=False,
+                last_run=time.strftime("%Y-%m-%d %H:%M:%S"),
+                finished_at=time.time(),
+            )
             self.lock.release()
