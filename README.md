@@ -2,13 +2,14 @@
 
 A small Docker container for Unraid. It adds an [Uptime Kuma](https://github.com/louislam/uptime-kuma) "Docker Container" monitor for each Docker container that has no monitor. Settings are in a web page.
 
-**Status: v0.2.1. Not tested on many setups. Do a dry run first.**
+**Status: v0.3.0. Not tested on many setups. Do a dry run first.**
 
 ## What it does
 
 - Reads the container list from the Docker socket (read-only).
-- Adds a monitor in Uptime Kuma for each container that has none.
+- Adds a monitor in Uptime Kuma for each container that has none. This is automatic, or by a button for each container (manual mode).
 - Optional: puts each monitor in a group. The groups come from your [Folder View 3](https://github.com/nicandr0/folder.view3) folders.
+- Optional: gives each new monitor tags, the default notifications, and a name format.
 - Optional: deletes the monitors of containers that you removed.
 - Skips itself. Skips the containers that you exclude.
 - Changes, moves, or deletes only the monitors and groups that it created. It marks them with the description `Managed by kuma-sync`.
@@ -38,8 +39,8 @@ Unraid 6.10 and newer do not have the "Template repositories" setting. Install t
 5. Set `KUMA_URL`, `KUMA_USERNAME`, `KUMA_PASSWORD`, and `UI_PASSWORD`. Set `DOCKER_HOST_NAME` if Uptime Kuma has more than one Docker host.
 6. Select **Apply**.
 7. Open the web page: `http://<your server IP>:8585`. Log in with `UI_USERNAME` (default `admin`) and `UI_PASSWORD`.
-8. In the first run, **Dry run** is on. Select **Sync now**. The log shows what the helper would do and nothing changes.
-9. Clear **Dry run** in the *kuma-sync settings* section. Select **Save kuma-sync settings**. Select **Sync now**.
+8. In the first run, the mode is **Dry run**. Select **Sync now**. The log shows what the helper would do and nothing changes.
+9. In the *kuma-sync settings* section, select **Automatic** or **Manual**. Select **Save kuma-sync settings**.
 
 Do not use `localhost` in `KUMA_URL`. Use the IP address of your server.
 
@@ -49,7 +50,27 @@ Do not use `localhost` in `KUMA_URL`. Use the IP address of your server.
 2. Wait for a green check mark in the **Actions** tab.
 3. In the Unraid **Docker** tab, select **Check for Updates**. Select **update ready** (or **apply update**) for `kuma-sync`.
 
-Your saved settings stay. They are in the `/config` folder.
+Your saved settings stay. They are in the `/config` folder. A settings file from version 0.2.x works: the old "dry run" setting becomes the matching mode.
+
+## Modes
+
+| Mode | What the helper does |
+| --- | --- |
+| **Automatic** | Adds, moves, and deletes by itself, at each sync interval. |
+| **Manual** | Only scans. You add each monitor with a button. See below. |
+| **Dry run** | Changes nothing. Writes to the log what it would do. This is the first default. |
+
+### Manual mode
+
+- The helper scans at each sync interval, and when you select **Scan now**. The card **Containers without a monitor** lists the containers that have no monitor, with the time of the last scan.
+- If folder groups are on, the containers are listed under their group.
+- Each row shows the monitor name and the settings that the monitor gets. Each row has two buttons:
+  - **Add monitor** adds the monitor to Uptime Kuma. The helper creates the group when it adds the first monitor in it.
+  - **Exclude** adds the container to the excluded containers, so that it does not return.
+- **Add all** adds every container in the list.
+- Before it adds, the helper checks again that the container still exists and still has no monitor.
+- Manual mode does not move or delete monitors. If you move a container to another Folder View folder, the helper does not move its monitor in this mode.
+- To use other values for one container, change the monitor in Uptime Kuma after the add.
 
 ## Settings
 
@@ -60,7 +81,7 @@ Your saved settings stay. They are in the `/config` folder.
 | `KUMA_URL`, `KUMA_USERNAME`, `KUMA_PASSWORD` | Uptime Kuma access. The password is never shown on the web page. |
 | `DOCKER_HOST_NAME` | Name of the Docker host in Uptime Kuma. Optional if there is only one. |
 | `UI_USERNAME`, `UI_PASSWORD` | Login for the web page. The page does not start if `UI_PASSWORD` is empty. |
-| `DRY_RUN` | First default only. See below. |
+| `DRY_RUN` | First default of the mode only. `true` = Dry run. `false` = Automatic. |
 
 **Web page settings** (saved in `/config/settings.json`). The page has two sections. Each section has its own **Save** button. A save in one section does not change the other section.
 
@@ -68,26 +89,35 @@ Your saved settings stay. They are in the `/config` folder.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
+| Mode | Dry run | Automatic, Manual, or Dry run. |
 | Sync interval | 300 s | Time between two checks. |
 | Excluded containers | none | Container names to skip. |
 | Stopped containers | off | Also monitor stopped containers. |
-| Delete monitors of removed containers | off | Only monitors that this helper created. |
-| Dry run | on | Change nothing. Write to the log what would happen. |
+| Delete monitors of removed containers | off | Only monitors that this helper created. Automatic mode only. |
 
 *Uptime Kuma monitor settings: what the helper gives to the monitors that it creates*
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Monitor interval | 60 s | Check interval of each *new* monitor. Existing monitors do not change. |
-| Monitor retries | 1 | Failed checks before a *new* monitor is down. Existing monitors do not change. |
-| Folder groups | off | Make groups from Folder View 3 folders. Also moves the monitors that the helper created before. |
+| Name format | `{name}` | The friendly name. `{name}` = container name. `{Name}` = container name with a capital first letter. You can add text, for example `Docker - {Name}`. |
+| Heartbeat interval | 60 s | Check interval. Minimum 20. |
+| Retries | 1 | Failed checks before the monitor is down. |
+| Heartbeat retry interval | 60 s | Time between the retries. Minimum 20. |
+| Resend notification | 0 (off) | Resend after X consecutive down checks. |
+| Default notifications | on | Use the notifications that are marked Default in Uptime Kuma. |
+| Tags | none | Tag names, separated by commas. The helper creates a tag that does not exist (gray). |
+| Folder groups | off | Make groups from Folder View 3 folders. In Automatic mode, this also moves the monitors that the helper created before. |
 | Group for containers in no folder | empty | Optional. Empty = no group. |
 
-The `DRY_RUN`, `SYNC_INTERVAL`, `MONITOR_INTERVAL`, `MONITOR_RETRIES`, `INCLUDE_STOPPED`, `EXCLUDE`, `FOLDER_GROUPS`, `UNGROUPED_GROUP`, and `REMOVE_MISSING` variables give the first defaults. After you save on the web page, the saved values are used.
+These settings apply only to monitors that the helper creates from now on. Existing monitors do not change.
+
+**Notifications.** The "Default" mark in Uptime Kuma applies, as far as we know, only to monitors that you create in the Uptime Kuma form. A monitor that this helper creates has no notifications unless this setting is on. The helper reads the list of Default notifications from Uptime Kuma at each sync.
+
+The variables `MODE`, `SYNC_INTERVAL`, `INCLUDE_STOPPED`, `EXCLUDE`, `REMOVE_MISSING`, `NAME_FORMAT`, `MONITOR_INTERVAL`, `MONITOR_RETRIES`, `RETRY_INTERVAL`, `RESEND_INTERVAL`, `USE_DEFAULT_NOTIFICATIONS`, `FOLDER_GROUPS`, `UNGROUPED_GROUP`, and `TAGS` give the first defaults. After you save on the web page, the saved values are used.
 
 ## Progress bar
 
-When you select **Sync now**, or when a timed sync starts, a bar shows the stage and a percentage: reading Docker, connecting to Uptime Kuma, adding monitors, moving monitors, and deleting monitors. The percentage is by stage and by the number of actions. It is not a time estimate. The bar stays for a short time after a sync ends. If a sync fails, the bar turns red and shows the error.
+When you select **Sync now** or **Scan now**, when a timed sync starts, or when you add monitors in manual mode, a bar shows the stage and a percentage: reading Docker, connecting to Uptime Kuma, adding monitors, moving monitors, and deleting monitors. The percentage is by stage and by the number of actions. It is not a time estimate. The bar stays for a short time after a sync ends. If a sync fails, the bar turns red and shows the error.
 
 ## Folder groups
 
@@ -95,7 +125,7 @@ When you select **Sync now**, or when a timed sync starts, a bar shows the stage
 - Each folder becomes a group in Uptime Kuma. The helper creates the group if it does not exist. A group with the same name that already exists is reused.
 - A container in more than one folder goes to the first folder.
 - A container that is in no folder list but matches the `regex` of a folder goes to that folder. **The regex function is not tested on a real server.**
-- If you move a container to another folder, the helper moves its monitor. It moves only monitors that it created.
+- If you move a container to another folder, the helper moves its monitor (Automatic mode). It moves only monitors that it created.
 - The helper never deletes a group.
 - If the helper cannot read the Folder View file, it stops the sync and changes nothing.
 
@@ -110,6 +140,8 @@ When you select **Sync now**, or when a timed sync starts, a bar shows the stage
 | `Incorrect username or password` in the log | Check the Uptime Kuma user and password. The user must not have 2FA. |
 | `Set DOCKER_HOST_NAME` in the log | Uptime Kuma has more than one Docker host. Set the name of the correct host. |
 | The web page does not start | `UI_PASSWORD` is empty. Set it. |
+| Manual mode: the list is empty | Select **Scan now**. Check that the containers are running (or turn on stopped containers), and that they are not in the excluded containers. |
+| A tag or a notification is missing on a new monitor | Read the log. A failed tag does not stop the add, and the log shows a warning. |
 
 ## Security
 
