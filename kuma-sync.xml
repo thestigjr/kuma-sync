@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>kuma-sync</Name>
+  <Repository>ghcr.io/thestigjr/kuma-sync:latest</Repository>
+  <Registry>https://github.com/thestigjr/kuma-sync/pkgs/container/kuma-sync</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/thestigjr/kuma-sync/issues</Support>
+  <Project>https://github.com/thestigjr/kuma-sync</Project>
+  <Overview>Adds an Uptime Kuma "Docker Container" monitor for each Docker container that has no monitor. Optional: makes monitor groups from Folder View 3 folders. Settings are in a web page. Needs Uptime Kuma 1.23.x with a Docker host already added.</Overview>
+  <Category>Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8585]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/thestigjr/kuma-sync/main/kuma-sync.xml</TemplateURL>
+  <ExtraParams/>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Uptime Kuma 1.23.x with a Docker host added in Settings &gt; Docker Hosts.</Requires>
+  <Config Name="WebUI port" Target="8585" Default="8585" Mode="tcp" Description="Port of the settings page." Type="Port" Display="always" Required="true" Mask="false">8585</Config>
+  <Config Name="Docker socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="ro" Description="Docker socket. Read-only." Type="Path" Display="advanced" Required="true" Mask="false">/var/run/docker.sock</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/kuma-sync" Mode="rw" Description="Folder for the saved settings." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/kuma-sync</Config>
+  <Config Name="Folder View 3 folder" Target="/folderview" Default="/boot/config/plugins/folder.view3" Mode="ro" Description="Folder of the Folder View 3 plugin. Read-only. Used only for folder groups." Type="Path" Display="advanced" Required="false" Mask="false">/boot/config/plugins/folder.view3</Config>
+  <Config Name="KUMA_URL" Target="KUMA_URL" Default="http://192.168.1.10:3001" Mode="" Description="Uptime Kuma URL. Do not use localhost." Type="Variable" Display="always" Required="true" Mask="false">http://192.168.1.10:3001</Config>
+  <Config Name="KUMA_USERNAME" Target="KUMA_USERNAME" Default="" Mode="" Description="Uptime Kuma user. The user must not have 2FA." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="KUMA_PASSWORD" Target="KUMA_PASSWORD" Default="" Mode="" Description="Uptime Kuma password." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="DOCKER_HOST_NAME" Target="DOCKER_HOST_NAME" Default="" Mode="" Description="Name of the Docker host in Uptime Kuma. Optional if Uptime Kuma has only one Docker host." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="UI_USERNAME" Target="UI_USERNAME" Default="admin" Mode="" Description="User name for the settings page." Type="Variable" Display="always" Required="true" Mask="false">admin</Config>
+  <Config Name="UI_PASSWORD" Target="UI_PASSWORD" Default="" Mode="" Description="Password for the settings page. The page does not start if this is empty." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="DRY_RUN" Target="DRY_RUN" Default="true" Mode="" Description="First default only. true = change nothing, only write to the log. Change it later on the settings page." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+</Container>
