@@ -2,7 +2,7 @@
 
 A small Docker container for Unraid. It adds an [Uptime Kuma](https://github.com/louislam/uptime-kuma) "Docker Container" monitor for each Docker container that has no monitor. Settings are in a web page.
 
-**Status: v0.3.1. Not tested on many setups. Do a dry run first.**
+**Status: v0.3.2. Not tested on many setups. Do a dry run first.**
 
 ## What it does
 
@@ -11,7 +11,8 @@ A small Docker container for Unraid. It adds an [Uptime Kuma](https://github.com
 - Optional: puts each monitor in a group. The groups come from your [Folder View 3](https://github.com/nicandr0/folder.view3) folders.
 - Optional: gives each new monitor tags, the default notifications, and a name format.
 - Optional: deletes the monitors of containers that you removed.
-- Skips itself. Skips the containers that you exclude.
+- Skips the containers that you exclude. The helper monitors its own container too, so that Uptime Kuma sends an alert if the helper stops.
+- **Add your Uptime Kuma container to the excluded containers.** A monitor in Uptime Kuma cannot report that Uptime Kuma itself stopped.
 - Changes, moves, or deletes only the monitors and groups that it created. It marks them with the description `Managed by kuma-sync`.
 - Shows a progress bar on the web page while a sync runs.
 
@@ -91,7 +92,7 @@ Your saved settings stay. They are in the `/config` folder. A settings file from
 | --- | --- | --- |
 | Mode | Dry run | Automatic, Manual, or Dry run. |
 | Sync interval | 300 s | Time between two checks. |
-| Excluded containers | none | Container names to skip. |
+| Excluded containers | none | Container names to skip. Add your Uptime Kuma container here (for example `UptimeKuma`). |
 | Stopped containers | off | Also monitor stopped containers. |
 | Delete monitors of removed containers | off | Only monitors that this helper created. Automatic mode only. |
 

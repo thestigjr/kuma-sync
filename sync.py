@@ -28,7 +28,6 @@ import json
 import logging
 import os
 import re
-import socket
 import sys
 import threading
 import time
@@ -37,12 +36,11 @@ from collections import deque
 import docker
 from uptime_kuma_api import MonitorType, UptimeKumaApi
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 # The helper writes this text in the description of each monitor and group
 # that it creates. The helper moves or deletes only items with this text.
 MARKER = "Managed by kuma-sync"
-SELF_NAME = os.environ.get("SELF_NAME", "kuma-sync")
 TAG_COLOR = "#4B5563"  # Color of the tags that the helper creates.
 MODES = ("auto", "manual", "dry_run")
 
@@ -265,12 +263,14 @@ def read_folder_map(path, names):
 
 # ------------------------------------------------------------------- sync
 
-def select_containers(containers, settings, own_id):
-    """Return the set of container names that need a monitor."""
+def select_containers(containers, settings):
+    """Return the set of container names that need a monitor.
+
+    The helper monitors its own container too: if the helper stops, Uptime Kuma
+    sends an alert. Exclude the Uptime Kuma container: it cannot report its own stop.
+    """
     wanted = set()
     for c in containers:
-        if c.id.startswith(own_id) or c.short_id == own_id or c.name == SELF_NAME:
-            continue  # Skip this helper.
         if c.name in settings["exclude"]:
             continue
         if not settings["include_stopped"] and c.status != "running":
@@ -323,7 +323,7 @@ class Syncer:
             containers = client.containers.list(all=True)
         finally:
             client.close()
-        self.wanted = select_containers(containers, self.s, socket.gethostname())
+        self.wanted = select_containers(containers, self.s)
         self.all_names = {c.name for c in containers}
         self.status = {c.name: c.status for c in containers}
         # Read the folders before any change. If this fails, nothing changes.
