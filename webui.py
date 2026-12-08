@@ -9,7 +9,7 @@ from datetime import timedelta
 from functools import wraps
 
 from flask import (Flask, abort, flash, get_flashed_messages, jsonify, redirect,
-                   render_template_string, request, session, url_for)
+                   render_template_string, request, send_file, session, url_for)
 
 import sync
 
@@ -59,9 +59,9 @@ def security_headers(resp):
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
-    resp.headers["Cache-Control"] = "no-store"
+    resp.headers.setdefault("Cache-Control", "no-store")
     resp.headers["Content-Security-Policy"] = (
-        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; "
         "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
     return resp
@@ -121,6 +121,7 @@ fieldset.mode{border:1px solid var(--line);border-radius:6px;padding:.2rem .8rem
 
 LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>kuma-sync login</title>
+<link rel="icon" type="image/png" href="{{ url_for('icon') }}">
 <style>{{ style|safe }}</style></head><body><main style="max-width:380px">
 <h1>kuma-sync</h1><div class="card">
 {% for m in messages %}<div class="msg">{{ m }}</div>{% endfor %}
@@ -132,6 +133,7 @@ LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 
 MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>kuma-sync</title>
+<link rel="icon" type="image/png" href="{{ url_for('icon') }}">
 <style>{{ style|safe }}</style></head><body data-csrf="{{ csrf }}"><main>
 <div class="top"><h1>kuma-sync <span class="hint">v{{ version }}</span></h1>
 <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}">
@@ -364,6 +366,18 @@ def describe_defaults(s):
     if s["tags"]:
         parts.append("tags: " + ", ".join(s["tags"]))
     return "New monitors get: " + ", ".join(parts) + "."
+
+
+ICON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kuma-sync.png")
+
+
+@app.route("/icon.png")
+@app.route("/favicon.ico")
+def icon():
+    """The icon of the page. No login needed, because the login page shows it too."""
+    if not os.path.isfile(ICON_FILE):
+        abort(404)
+    return send_file(ICON_FILE, mimetype="image/png", max_age=86400)
 
 
 @app.route("/login", methods=["GET", "POST"])

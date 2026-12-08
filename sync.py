@@ -37,7 +37,7 @@ from collections import deque
 import docker
 from uptime_kuma_api import MonitorType, UptimeKumaApi
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 # The helper writes this text in the description of each monitor and group
 # that it creates. The helper moves or deletes only items with this text.

@@ -2,7 +2,7 @@
 
 A small Docker container for Unraid. It adds an [Uptime Kuma](https://github.com/louislam/uptime-kuma) "Docker Container" monitor for each Docker container that has no monitor. Settings are in a web page.
 
-**Status: v0.3.0. Not tested on many setups. Do a dry run first.**
+**Status: v0.3.1. Not tested on many setups. Do a dry run first.**
 
 ## What it does
 

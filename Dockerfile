@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir \
     waitress==3.0.0
 
 WORKDIR /app
-COPY sync.py webui.py /app/
+COPY sync.py webui.py kuma-sync.png /app/
 
 EXPOSE 8585
 CMD ["python", "/app/webui.py"]

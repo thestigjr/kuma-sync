@@ -11,6 +11,7 @@
   <Project>https://github.com/thestigjr/kuma-sync</Project>
   <Overview>Adds an Uptime Kuma "Docker Container" monitor for each Docker container that has no monitor. Optional: makes monitor groups from Folder View 3 folders. Settings are in a web page. Needs Uptime Kuma 1.23.x with a Docker host already added.</Overview>
   <Category>Tools:</Category>
+  <Icon>https://raw.githubusercontent.com/thestigjr/kuma-sync/main/kuma-sync.png</Icon>
   <WebUI>http://[IP]:[PORT:8585]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/thestigjr/kuma-sync/main/kuma-sync.xml</TemplateURL>
   <ExtraParams/>
