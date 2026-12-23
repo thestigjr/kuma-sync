@@ -1,7 +1,8 @@
 """kuma-sync core: settings, Folder View reading, and the sync worker.
 
-Adds an Uptime Kuma "Docker Container" monitor for each Docker container
-that has no monitor. Target: Uptime Kuma 1.23.x.
+Adds an Uptime Kuma monitor for each Docker container that has no monitor.
+The monitor checks the service in the container (web page or TCP port) or
+only the container. Target: Uptime Kuma 1.23.x.
 
 Modes:
   auto     The helper adds, moves, and deletes by itself.
@@ -21,7 +22,7 @@ Environment variables that give the first default of a setting
   SYNC_INTERVAL, INCLUDE_STOPPED, EXCLUDE, REMOVE_MISSING,
   NAME_FORMAT, MONITOR_INTERVAL, MONITOR_RETRIES, RETRY_INTERVAL,
   RESEND_INTERVAL, USE_DEFAULT_NOTIFICATIONS, FOLDER_GROUPS,
-  UNGROUPED_GROUP, TAGS
+  UNGROUPED_GROUP, TAGS, MONITOR_TYPE (service, docker), SERVER_IP
 """
 
 import json
@@ -32,17 +33,25 @@ import sys
 import threading
 import time
 from collections import deque
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 import docker
 from uptime_kuma_api import MonitorType, UptimeKumaApi
 
-__version__ = "0.3.2"
+__version__ = "0.4.0"
 
 # The helper writes this text in the description of each monitor and group
 # that it creates. The helper moves or deletes only items with this text.
 MARKER = "Managed by kuma-sync"
 TAG_COLOR = "#4B5563"  # Color of the tags that the helper creates.
 MODES = ("auto", "manual", "dry_run")
+
+# service = check the web page or the TCP port. docker = check only the container.
+MONITOR_TYPES = ("service", "docker")
+WEBUI_LABEL = "net.unraid.docker.webui"  # Unraid keeps the WebUI address in this label.
+# A login page can answer with 401 or 403. The service works, so this is "up".
+ACCEPTED_CODES = ["200-299", "401", "403"]
 
 KUMA_URL = os.environ.get("KUMA_URL", "").strip()
 KUMA_USERNAME = os.environ.get("KUMA_USERNAME", "")
@@ -100,11 +109,83 @@ def parse_list(value):
     return result
 
 
+def _is_ip(host):
+    try:
+        ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def default_server_ip():
+    """SERVER_IP, or the IP address in KUMA_URL. Empty if KUMA_URL has a name."""
+    value = os.environ.get("SERVER_IP", "").strip()
+    if value:
+        return value
+    try:
+        host = urlsplit(KUMA_URL).hostname or ""
+    except ValueError:
+        return ""
+    return host if _is_ip(host) and ":" not in host and not ip_address(host).is_loopback else ""
+
+
+def parse_address(text):
+    """Turn an address into a target. Raise ValueError if the address is not valid.
+
+    http://... or https://...  web page
+    tcp://host:port            TCP port
+    docker                     only the container
+    """
+    text = text.strip()
+    if text.lower() == "docker":
+        return {"kind": "docker"}
+    if re.search(r"\s", text):
+        raise ValueError("the address has a space")
+    parts = urlsplit(text)
+    port = parts.port  # Raises ValueError if the port is not valid.
+    if not parts.hostname:
+        raise ValueError("use http://, https://, tcp://host:port, or docker")
+    if parts.scheme in ("http", "https"):
+        return {"kind": "http", "url": text}
+    if parts.scheme == "tcp" and port:
+        return {"kind": "port", "hostname": parts.hostname, "port": port}
+    raise ValueError("use http://, https://, tcp://host:port, or docker")
+
+
+def parse_custom_addresses(value):
+    """Turn "name = address" lines (or a dict) into a dict. Return (dict, errors)."""
+    if isinstance(value, dict):
+        pairs = [(str(k), str(v)) for k, v in value.items()]
+    else:
+        pairs = []
+        for line in str(value or "").splitlines():
+            if line.strip():
+                name, _, address = line.partition("=")
+                pairs.append((name, address))
+    result, errors = {}, []
+    for name, address in pairs:
+        name, address = name.strip(), address.strip()
+        try:
+            if not name or not address:
+                raise ValueError("use one line for each container: name = address")
+            if name in result:
+                raise ValueError("the container is in the list two times")
+            parse_address(address)
+            result[name] = address
+        except ValueError as exc:
+            errors.append(f'custom_addresses: "{name or address}": {exc}.')
+    return result, errors
+
+
 def env_defaults():
     mode = os.environ.get("MODE", "").strip().lower()
     if mode not in MODES:
         # Safe default: change nothing. DRY_RUN=false gives the automatic mode.
         mode = "dry_run" if _env_bool("DRY_RUN", True) else "auto"
+    monitor_type = os.environ.get("MONITOR_TYPE", "").strip().lower()
+    if monitor_type not in MONITOR_TYPES:
+        # Safe default: an update of the helper must not replace monitors by itself.
+        monitor_type = "docker"
     return {
         # kuma-sync settings
         "mode": mode,
@@ -113,6 +194,9 @@ def env_defaults():
         "include_stopped": _env_bool("INCLUDE_STOPPED", False),
         "remove_missing": _env_bool("REMOVE_MISSING", False),
         # Uptime Kuma monitor settings
+        "monitor_type": monitor_type,
+        "server_ip": default_server_ip(),
+        "custom_addresses": {},
         "name_format": os.environ.get("NAME_FORMAT", "{name}").strip() or "{name}",
         "monitor_interval": _env_int("MONITOR_INTERVAL", 60),
         "monitor_retries": _env_int("MONITOR_RETRIES", 1),
@@ -167,6 +251,26 @@ def clean_settings(raw, base):
             settings[key] = bool(raw[key])
     if "exclude" in raw:
         settings["exclude"] = parse_list(raw["exclude"])
+    if "monitor_type" in raw:
+        if raw["monitor_type"] in MONITOR_TYPES:
+            settings["monitor_type"] = raw["monitor_type"]
+        else:
+            errors.append("monitor_type must be service or docker.")
+    if "server_ip" in raw:
+        host = str(raw["server_ip"]).strip()
+        if host and not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?", host):
+            errors.append("server_ip must be an IP address or a host name, without http:// and without a port.")
+        elif host.lower() == "localhost" or host.startswith("127."):
+            errors.append("server_ip must be the LAN address of the server, not localhost.")
+        else:
+            settings["server_ip"] = host
+    if "custom_addresses" in raw:
+        custom, custom_errors = parse_custom_addresses(raw["custom_addresses"])
+        errors.extend(custom_errors)
+        if not custom_errors:
+            settings["custom_addresses"] = custom
+    if "monitor_type" in raw and settings["monitor_type"] == "service" and not settings["server_ip"]:
+        errors.append("server_ip is required for the monitor type Service.")
     if "ungrouped_group" in raw:
         name = str(raw["ungrouped_group"]).strip()
         if len(name) > 100:
@@ -261,7 +365,151 @@ def read_folder_map(path, names):
     return mapping
 
 
+# ------------------------------------------------- address of the service
+
+def published_ports(attrs):
+    """Return {(container port, protocol): host port}. This works for stopped containers too."""
+    result = {}
+    live = (attrs.get("NetworkSettings") or {}).get("Ports") or {}
+    configured = (attrs.get("HostConfig") or {}).get("PortBindings") or {}
+    for source in (live, configured):
+        for key, bindings in source.items():
+            number, _, protocol = key.partition("/")
+            for b in bindings or []:
+                host_ip, host_port = b.get("HostIp") or "", b.get("HostPort") or ""
+                # A port on 127.0.0.1 cannot be reached from Uptime Kuma.
+                if number.isdigit() and host_port.isdigit() and not host_ip.startswith("127."):
+                    result.setdefault((int(number), protocol or "tcp"), int(host_port))
+    return result
+
+
+def _docker_fallback(reason):
+    """A Docker monitor, because the address is not known. certain = False: never replace
+    a web page or port monitor with this."""
+    return {"kind": "docker", "certain": False, "note": reason}
+
+
+def find_target(name, attrs, settings):
+    """Decide what the monitor of one container checks.
+
+    Order: custom address, WebUI address of Unraid, first published TCP port, container.
+    """
+    if settings["monitor_type"] != "service":
+        return {"kind": "docker", "certain": True}
+    custom = settings["custom_addresses"].get(name)
+    if custom:
+        return dict(parse_address(custom), certain=True)
+
+    server = settings["server_ip"]
+    ports = published_ports(attrs)
+    host_mode = (attrs.get("HostConfig") or {}).get("NetworkMode") == "host"
+    label = (((attrs.get("Config") or {}).get("Labels") or {}).get(WEBUI_LABEL) or "").strip()
+    if label:
+        missing = []
+
+        def port_of(match):
+            number = int(match.group(1))
+            if host_mode:
+                return str(number)
+            if (number, "tcp") in ports:
+                return str(ports[(number, "tcp")])
+            # Some templates have the host port here, not the container port.
+            if number in {h for (_, proto), h in ports.items() if proto == "tcp"}:
+                return str(number)
+            missing.append(number)
+            return str(number)
+
+        url = re.sub(r"\[PORT:(\d+)\]", port_of, label)
+        if "[IP]" in url and not server:
+            return _docker_fallback("the server IP is not set")
+        url = url.replace("[IP]", server)
+        if missing:
+            return _docker_fallback(f"port {missing[0]} of the WebUI address is not published")
+        try:
+            target = parse_address(url)
+        except ValueError:
+            target = None
+        if not target or target["kind"] != "http":
+            return _docker_fallback("the WebUI address of Unraid is not valid")
+        return dict(target, certain=True)
+
+    tcp = sorted((c, h) for (c, proto), h in ports.items() if proto == "tcp")
+    if tcp:
+        if not server:
+            return _docker_fallback("the server IP is not set")
+        return {"kind": "port", "hostname": server, "port": tcp[0][1], "certain": True}
+    return {"kind": "docker", "certain": False}
+
+
+def describe_target(target):
+    """Short text for the log and the web page. It never shows a password or a query string."""
+    if target["kind"] == "http":
+        parts = urlsplit(target["url"])
+        return f"web page {parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
+    if target["kind"] == "port":
+        return f"TCP port {target['hostname']}:{target['port']}"
+    return "Docker container"
+
+
+def target_fields(target, interval):
+    """The monitor fields in Uptime Kuma that hold the address."""
+    if target["kind"] == "http":
+        host = urlsplit(target["url"]).hostname
+        return {
+            "url": target["url"],
+            "accepted_statuscodes": list(ACCEPTED_CODES),
+            # A certificate cannot be correct for a LAN address or a container name.
+            "ignoreTls": _is_ip(host) or "." not in host,
+            # 80 % of the interval, at most 48 s.
+            "timeout": min(48, int(interval * 0.8)),
+        }
+    if target["kind"] == "port":
+        return {"hostname": target["hostname"], "port": target["port"]}
+    return {}
+
+
+KIND_TYPES = {"http": MonitorType.HTTP, "port": MonitorType.PORT, "docker": MonitorType.DOCKER}
+
+_logged_once = set()
+
+
+def log_once(message):
+    """Write a line one time, not at each sync."""
+    if message not in _logged_once:
+        _logged_once.add(message)
+        log.info("%s", message)
+
+
 # ------------------------------------------------------------------- sync
+
+_SERVICE_MARKER = re.compile(re.escape(MARKER) + r" \(host (\d+), container ([^)]+)\)")
+
+
+def service_marker(host_id, container):
+    """A web page or port monitor has no container field, so the description keeps the container."""
+    return f"{MARKER} (host {host_id}, container {container})"
+
+
+def is_managed(monitor):
+    text = monitor.get("description") or ""
+    return text == MARKER or _SERVICE_MARKER.fullmatch(text) is not None
+
+
+def monitor_key(monitor, server):
+    """A key to find two monitors for the same service. None for other monitor types."""
+    try:
+        if monitor["type"] == MonitorType.PORT:
+            return (str(monitor["hostname"]).lower(), int(monitor["port"]))
+        if monitor["type"] in (MonitorType.HTTP, MonitorType.KEYWORD, MonitorType.JSON_QUERY):
+            parts = urlsplit(monitor["url"])
+            host = (parts.hostname or "").lower()
+            if host == server.lower():  # One port of the server is one container.
+                return (host, parts.port or (443 if parts.scheme == "https" else 80))
+            return (parts.scheme, host, parts.port, parts.path.rstrip("/"), parts.query)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
 
 def select_containers(containers, settings):
     """Return the set of container names that need a monitor.
@@ -305,7 +553,8 @@ class Syncer:
         self.s = settings
         self.dry = settings["mode"] == "dry_run"
         self.report = progress or (lambda stage, percent: None)
-        self.summary = {"added": 0, "moved": 0, "deleted": 0, "groups": 0}
+        self.summary = {"added": 0, "replaced": 0, "updated": 0,
+                        "moved": 0, "deleted": 0, "groups": 0}
         self.api = None
         self.planned_groups = set()
         self.planned_tags = set()
@@ -326,6 +575,17 @@ class Syncer:
         self.wanted = select_containers(containers, self.s)
         self.all_names = {c.name for c in containers}
         self.status = {c.name: c.status for c in containers}
+        self.targets = {
+            c.name: find_target(c.name, c.attrs, self.s) for c in containers if c.name in self.wanted
+        }
+        if self.s["monitor_type"] == "service":
+            for name in sorted(self.targets):
+                note = self.targets[name].get("note")
+                if note:
+                    log_once(f'Container "{name}": {note}. A new monitor checks only the container. '
+                             "To check the service, set a custom address.")
+            for name in sorted(set(self.s["custom_addresses"]) - self.all_names):
+                log_once(f'Custom address: there is no container with the name "{name}".')
         # Read the folders before any change. If this fails, nothing changes.
         self.folder_map = (
             read_folder_map(FOLDER_FILE, self.wanted) if self.s["folder_groups"] else {}
@@ -349,10 +609,7 @@ class Syncer:
                 m["id"] for m in monitors
                 if m["type"] == MonitorType.GROUP and m.get("description") == MARKER
             }
-            self.existing = {
-                m["docker_container"]: m for m in monitors
-                if m["type"] == MonitorType.DOCKER and m.get("docker_host") == self.host_id
-            }
+            self.find_existing(monitors)
             self.notification_ids = []
             if self.s["use_default_notifications"]:
                 self.notification_ids = [n["id"] for n in api.get_notifications() if n.get("isDefault")]
@@ -361,6 +618,63 @@ class Syncer:
             self.close()
             raise
         self.report("Connecting to Uptime Kuma", 25)
+
+    def find_existing(self, monitors):
+        """Find the monitors of each container.
+
+        self.managed   {container: [monitors that the helper created]}
+        self.existing  {container: the monitor that counts}. A monitor of the helper goes first.
+        """
+        self.managed, user_made, by_key = {}, {}, {}
+        for m in monitors:
+            match = _SERVICE_MARKER.fullmatch(m.get("description") or "")
+            if match and m["type"] in (MonitorType.HTTP, MonitorType.PORT):
+                if int(match.group(1)) == self.host_id:
+                    self.managed.setdefault(match.group(2), []).append(m)
+            elif m["type"] == MonitorType.DOCKER:
+                if m.get("docker_host") == self.host_id:
+                    side = self.managed if is_managed(m) else user_made
+                    side.setdefault(m["docker_container"], []).append(m)
+            else:
+                key = monitor_key(m, self.s["server_ip"])
+                if key:
+                    by_key.setdefault(key, m)
+        for container, target in self.targets.items():
+            if target["kind"] == "docker" or container in self.managed:
+                continue
+            key = monitor_key(dict(target, type=KIND_TYPES[target["kind"]]), self.s["server_ip"])
+            if key in by_key:
+                user_made.setdefault(container, []).insert(0, by_key[key])
+            elif container in user_made:
+                log_once(f'Container "{container}" has a Docker monitor that you made. The helper does not '
+                         "change it. To get a web page or port monitor, delete it in Uptime Kuma.")
+        self.existing = {c: ms[0] for c, ms in user_made.items()}
+        for container, ms in self.managed.items():
+            target = self.targets.get(container)
+            right = [m for m in ms if target and m["type"] == KIND_TYPES[target["kind"]]]
+            self.existing[container] = (right or ms)[0]
+
+    def wrong_type(self, container):
+        """The monitors of the helper that have another type than the container needs."""
+        right_type = KIND_TYPES[self.targets[container]["kind"]]
+        return [m for m in self.managed.get(container, []) if m["type"] != right_type]
+
+    def needed_action(self, container):
+        """Return "add", "replace" (other monitor type), "update" (other address), or None."""
+        if container not in self.existing:
+            return "add"
+        m, target = self.existing[container], self.targets[container]
+        if not is_managed(m):
+            return None
+        if m["type"] != KIND_TYPES[target["kind"]]:
+            return "replace" if target["certain"] else None
+        if target["certain"] and self.wrong_type(container):
+            return "replace"  # An earlier replace did not complete. The old monitor is still there.
+        if target["kind"] == "http" and m.get("url") != target["url"]:
+            return "update"
+        if target["kind"] == "port" and (m.get("hostname"), m.get("port")) != (target["hostname"], target["port"]):
+            return "update"
+        return None
 
     def close(self):
         if self.api is not None:
@@ -407,28 +721,37 @@ class Syncer:
 
     # -- actions
 
-    def create_monitor(self, container):
-        """Add (or, in a dry run, only log) the monitor of one container."""
+    def create_monitor(self, container, old=None):
+        """Add (or, in a dry run, only log) the monitor of one container.
+
+        old is the monitor that the new one replaces. The new one keeps its group (if no
+        folder gives a group) and its pause.
+        """
+        target = self.targets[container]
+        checks = describe_target(target)
         gname = self.desired_name(container)
         gid = self.ensure_group(gname)
+        if old and not gname and not (self.s["folder_groups"] and old.get("parent") in self.managed_groups):
+            gid = old.get("parent")
         name = format_name(self.s["name_format"], container)
         where = f' in group "{gname}"' if gname else ""
         tag_ids = self.ensure_tags()
         if self.dry:
-            log.info('[dry run] Would add monitor "%s" for container "%s"%s.', name, container, where)
-            self.summary["added"] += 1
+            log.info('[dry run] Would add monitor "%s" for container "%s"%s (%s).', name, container, where, checks)
             return
         kwargs = dict(
-            type=MonitorType.DOCKER,
+            type=KIND_TYPES[target["kind"]],
             name=name,
-            docker_container=container,
-            docker_host=self.host_id,
             interval=self.s["monitor_interval"],
             maxretries=self.s["monitor_retries"],
             retryInterval=self.s["retry_interval"],
             resendInterval=self.s["resend_interval"],
-            description=MARKER,
+            **target_fields(target, self.s["monitor_interval"]),
         )
+        if target["kind"] == "docker":
+            kwargs.update(docker_container=container, docker_host=self.host_id, description=MARKER)
+        else:
+            kwargs["description"] = service_marker(self.host_id, container)
         if self.notification_ids:
             kwargs["notificationIDList"] = self.notification_ids
         if gid is not None:
@@ -439,24 +762,72 @@ class Syncer:
                 self.api.add_monitor_tag(tag_id=tag_id, monitor_id=monitor_id, value="")
             except Exception as exc:  # The monitor exists. Do not fail the whole add.
                 log.warning('Monitor "%s" added, but a tag was not added: %s', name, exc)
-        self.existing[container] = {
-            "id": monitor_id, "docker_container": container, "description": MARKER, "parent": gid,
-        }
-        self.summary["added"] += 1
-        log.info('Added monitor "%s" for container "%s"%s.', name, container, where)
+        if old and old.get("active") in (False, 0):
+            self.api.pause_monitor(monitor_id)
+        new = dict(kwargs, id=monitor_id, parent=gid)
+        self.existing[container] = new
+        self.managed.setdefault(container, []).append(new)
+        log.info('Added monitor "%s" for container "%s"%s (%s).', name, container, where, checks)
 
-    def add_missing(self):
-        to_add = sorted(self.wanted - self.existing.keys())
-        self.span("Adding monitors", 25, 60, 0, len(to_add))
-        for i, container in enumerate(to_add, 1):
+    def replace_monitor(self, container):
+        """Change the monitor type: add the new monitor first, then delete the old one."""
+        target = self.targets[container]
+        if self.dry:
+            log.info('[dry run] Would replace the monitor of container "%s". New check: %s.',
+                     container, describe_target(target))
+            return
+        if self.existing[container]["type"] != KIND_TYPES[target["kind"]]:
+            self.create_monitor(container, old=self.existing[container])
+        for m in self.wrong_type(container):
+            self.api.delete_monitor(m["id"])
+            self.managed[container].remove(m)
+            log.info('Deleted the old monitor of container "%s".', container)
+
+    def update_monitor(self, container):
+        """Change the address of a web page or port monitor. The history stays."""
+        target, m = self.targets[container], self.existing[container]
+        if self.dry:
+            log.info('[dry run] Would change the address for container "%s" to %s.', container, describe_target(target))
+            return
+        fields = target_fields(target, m.get("interval") or self.s["monitor_interval"])
+        fields.pop("accepted_statuscodes", None)  # Keep the values that the user can have changed.
+        fields.pop("timeout", None)
+        self.api.edit_monitor(m["id"], **fields)
+        m.update(fields)
+        log.info('Changed the address for container "%s" to %s.', container, describe_target(target))
+
+    def apply(self, container, action):
+        """Do one action and count it."""
+        if action == "add":
             self.create_monitor(container)
-            self.span("Adding monitors", 25, 60, i, len(to_add))
+            self.summary["added"] += 1
+        elif action == "replace":
+            self.replace_monitor(container)
+            self.summary["replaced"] += 1
+        elif action == "update":
+            self.update_monitor(container)
+            self.summary["updated"] += 1
+
+    def work_list(self):
+        """Return [(container, action)] for each container that needs a change."""
+        actions = ((c, self.needed_action(c)) for c in sorted(self.wanted))
+        return [(c, a) for c, a in actions if a]
+
+    def add_and_change(self):
+        todo = self.work_list()
+        self.replacing = {c for c, action in todo if action == "replace"}
+        self.span("Adding and changing monitors", 25, 60, 0, len(todo))
+        for i, (container, action) in enumerate(todo, 1):
+            self.apply(container, action)
+            self.span("Adding and changing monitors", 25, 60, i, len(todo))
 
     def move_monitors(self):
         """Move monitors that the helper created to the correct group."""
         candidates = [
             (name, m) for name, m in sorted(self.existing.items())
-            if self.s["folder_groups"] and name in self.wanted and m.get("description") == MARKER
+            if self.s["folder_groups"] and name in self.wanted and is_managed(m)
+            # In a dry run, the old monitor is still here. The new one gets the correct group.
+            and not (self.dry and name in self.replacing)
         ]
         self.span("Moving monitors", 60, 80, 0, len(candidates))
         for i, (name, m) in enumerate(candidates, 1):
@@ -478,8 +849,8 @@ class Syncer:
     def delete_monitors(self):
         """Delete monitors of containers that no longer exist (only monitors that the helper created)."""
         doomed = [
-            (name, m) for name, m in sorted(self.existing.items())
-            if self.s["remove_missing"] and name not in self.all_names and m.get("description") == MARKER
+            (name, m) for name, ms in sorted(self.managed.items()) for m in ms
+            if self.s["remove_missing"] and name not in self.all_names
         ]
         self.span("Deleting monitors", 80, 95, 0, len(doomed))
         for i, (name, m) in enumerate(doomed, 1):
@@ -492,12 +863,14 @@ class Syncer:
             self.span("Deleting monitors", 80, 95, i, len(doomed))
 
     def pending(self):
-        """Manual mode: the containers that have no monitor. Nothing changes in Uptime Kuma."""
+        """Manual mode: the containers that need a new or changed monitor. Nothing changes in Uptime Kuma."""
         self.report("Checking monitors", 60)
         items = []
-        for container in sorted(self.wanted - self.existing.keys()):
+        for container, action in self.work_list():
             items.append({
                 "container": container,
+                "action": action,
+                "checks": describe_target(self.targets[container]),
                 "running": self.status.get(container) == "running",
                 "group": self.desired_name(container),
                 "monitor_name": format_name(self.s["name_format"], container),
@@ -518,9 +891,9 @@ def run_sync(s, progress=None):
         pending = None
         if s["mode"] == "manual":
             pending = sy.pending()
-            log.info("Manual mode: %d containers can be added.", len(pending))
+            log.info("Manual mode: %d containers need an action.", len(pending))
         else:
-            sy.add_missing()
+            sy.add_and_change()
             sy.move_monitors()
             sy.delete_monitors()
             if not any(sy.summary.values()):
@@ -531,7 +904,7 @@ def run_sync(s, progress=None):
 
 
 def add_monitors(names, s, progress=None):
-    """Manual mode: add the monitors of some containers. names = None means all that have no monitor.
+    """Manual mode: add, replace, or update the monitors of some containers. names = None means all.
 
     The helper checks each name again against the live container list.
     Return a list of {"container", "ok", "message"}.
@@ -541,20 +914,21 @@ def add_monitors(names, s, progress=None):
     sy.connect()
     results = []
     try:
-        todo = sorted(sy.wanted - sy.existing.keys()) if names is None else list(dict.fromkeys(names))
+        todo = [c for c, _ in sy.work_list()] if names is None else list(dict.fromkeys(names))
         sy.span("Adding monitors", 25, 95, 0, len(todo))
         for i, container in enumerate(todo, 1):
             if container not in sy.wanted:
                 results.append({"container": container, "ok": False,
                                 "message": "Not in the container list (stopped, excluded, or removed)."})
-            elif container in sy.existing:
-                results.append({"container": container, "ok": True, "message": "Already has a monitor."})
             else:
                 try:
-                    sy.create_monitor(container)
-                    results.append({"container": container, "ok": True, "message": "Added."})
+                    action = sy.needed_action(container)
+                    sy.apply(container, action)
+                    message = {"add": "Added.", "replace": "Replaced.", "update": "Address changed."}
+                    results.append({"container": container, "ok": True,
+                                    "message": message.get(action, "Already has a correct monitor.")})
                 except Exception as exc:
-                    log.error('Cannot add monitor for "%s": %s', container, exc)
+                    log.error('Cannot change the monitor for "%s": %s', container, exc)
                     results.append({"container": container, "ok": False, "message": str(exc)})
             sy.span("Adding monitors", 25, 95, i, len(todo))
     finally:
@@ -632,11 +1006,11 @@ class Worker:
             summary = run_sync(settings, self._progress)
             if summary["pending"] is not None:
                 self._set_pending(summary["pending"])
-                message = f"Manual mode: {len(summary['pending'])} containers can be added."
+                message = f"Manual mode: {len(summary['pending'])} containers need an action."
             else:
                 if self.pending:
                     self._set_pending([])
-                message = "{added} added, {moved} moved, {deleted} deleted, {groups} groups created.".format(**summary)
+                message = "{added} added, {replaced} replaced, {updated} updated, {moved} moved, {deleted} deleted, {groups} groups created.".format(**summary)
                 if settings["mode"] == "dry_run":
                     message += " (dry run)"
             self.state.update(ok=True, stage="Done", percent=100, message=message)
@@ -651,7 +1025,7 @@ class Worker:
         if not self.lock.acquire(timeout=120):
             return [{"container": n, "ok": False, "message": "The helper is busy. Try again."}
                     for n in (names or [])]
-        self.state.update(running=True, ok=None, stage="Starting", percent=0, message="Adding monitors.")
+        self.state.update(running=True, ok=None, stage="Starting", percent=0, message="Changing monitors.")
         results = []
         try:
             results = add_monitors(names, load_settings(), self._progress)
@@ -660,11 +1034,11 @@ class Worker:
             self.remove_pending(done)
             self.state.update(
                 ok=failed == 0, stage="Done" if failed == 0 else "Failed", percent=100,
-                message=f"{len(done)} added" + (f", {failed} failed." if failed else "."),
+                message=f"{len(done)} completed" + (f", {failed} failed." if failed else "."),
             )
         except Exception as exc:
-            log.error("Manual add failed: %s", exc)
-            self.state.update(ok=False, stage="Failed", message=f"Manual add failed: {exc}")
+            log.error("Manual change failed: %s", exc)
+            self.state.update(ok=False, stage="Failed", message=f"Manual change failed: {exc}")
             results = [{"container": n, "ok": False, "message": str(exc)} for n in (names or [])] or [
                 {"container": "", "ok": False, "message": str(exc)}]
         finally:

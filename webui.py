@@ -154,9 +154,9 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <button type="submit" id="syncbtn">{{ 'Scan now' if s.mode == 'manual' else 'Sync now' }}</button></form></div>
 
 {% if s.mode == 'manual' %}
-<div class="card" id="manual"><h2>Containers without a monitor</h2>
+<div class="card" id="manual"><h2>Containers that need an action</h2>
 <p class="note" id="mscan">…</p><p class="note" id="mdefaults"></p>
-<div class="row" style="margin-top:.2rem"><button type="button" id="addall" disabled>Add all</button></div>
+<div class="row" style="margin-top:.2rem"><button type="button" id="addall" disabled>Do all</button></div>
 <div id="mrows"></div></div>
 {% endif %}
 
@@ -164,8 +164,8 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <p class="note">How this helper works: when it checks, which containers it uses, and whether it changes anything.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <fieldset class="mode"><legend>Mode</legend>
-<label class="check"><input type="radio" name="mode" value="auto" {{ 'checked' if s.mode == 'auto' }}><span>Automatic<br><span class="hint">The helper adds, moves, and deletes by itself.</span></span></label>
-<label class="check"><input type="radio" name="mode" value="manual" {{ 'checked' if s.mode == 'manual' }}><span>Manual<br><span class="hint">The helper only scans. You add each monitor with a button.</span></span></label>
+<label class="check"><input type="radio" name="mode" value="auto" {{ 'checked' if s.mode == 'auto' }}><span>Automatic<br><span class="hint">The helper adds, changes, moves, and deletes by itself.</span></span></label>
+<label class="check"><input type="radio" name="mode" value="manual" {{ 'checked' if s.mode == 'manual' }}><span>Manual<br><span class="hint">The helper only scans. You add or change each monitor with a button.</span></span></label>
 <label class="check"><input type="radio" name="mode" value="dry_run" {{ 'checked' if s.mode == 'dry_run' }}><span>Dry run<br><span class="hint">The helper changes nothing. It writes to the log what it would do.</span></span></label>
 </fieldset>
 <label for="sync_interval">Sync interval (seconds)</label><p class="hint">Time between two checks. Minimum 30.</p>
@@ -177,8 +177,18 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <div class="row"><button type="submit">Save kuma-sync settings</button></div></form>
 
 <form method="post" action="{{ url_for('save', section='monitors') }}" class="card" id="monitors"><h2>Uptime Kuma monitor settings</h2>
-<p class="note">What the helper gives to the monitors that it creates in Uptime Kuma. These settings apply only to monitors that the helper creates from now on. Existing monitors do not change.</p>
+<p class="note">What the helper gives to the monitors that it creates in Uptime Kuma. Existing monitors do not change, except for the monitor type, the server IP, and the custom addresses.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<fieldset class="mode"><legend>Monitor type</legend>
+<label class="check"><input type="radio" name="monitor_type" value="service" {{ 'checked' if s.monitor_type == 'service' }}><span>Service<br><span class="hint">Checks the web page of the container (WebUI address in Unraid). Without a web page: checks the first TCP port. Without a port: checks the container.</span></span></label>
+<label class="check"><input type="radio" name="monitor_type" value="docker" {{ 'checked' if s.monitor_type == 'docker' }}><span>Docker container<br><span class="hint">Checks only that the container runs.</span></span></label>
+<p class="hint" style="margin-top:.6rem"><strong>If you change the type, the helper replaces the monitors that it created. Their history is lost.</strong> Automatic mode does this at the next sync. Do a dry run first.</p>
+</fieldset>
+<label for="server_ip">Server IP</label><p class="hint">LAN address of your server, without http:// and without a port. Used for the Service type.</p>
+<input id="server_ip" name="server_ip" type="text" maxlength="254" value="{{ s.server_ip }}">
+<label for="custom_addresses">Custom addresses</label><p class="hint">Optional. Used for the Service type. One line for each container: name = address. Use http://, https://, tcp://host:port, or the word docker (checks only the container).<br>Example: netdata = http://netdata:19999</p>
+<textarea id="custom_addresses" name="custom_addresses" rows="4">{% for name, address in s.custom_addresses.items() %}{{ name }} = {{ address }}
+{% endfor %}</textarea>
 <label for="name_format">Name format</label><p class="hint">{name} = container name. {Name} = container name with a capital first letter. Example: Docker - {Name}</p>
 <input id="name_format" name="name_format" type="text" maxlength="100" value="{{ s.name_format }}">
 <label for="monitor_interval">Heartbeat interval (seconds)</label><p class="hint">Check interval of each new monitor. Minimum 20.</p>
@@ -230,17 +240,21 @@ function paint(d){
   return d.running||pending||recentOk||recentBad;
 }
 
-/* ---- manual mode: list of containers without a monitor ---- */
+/* ---- manual mode: list of containers that need an action ---- */
+const ACTIONS={add:"Add monitor",replace:"Replace monitor",update:"Change address"};
 function rowFor(i,d){
-  const row=el("div","mrow");row.dataset.container=i.container;
+  const row=el("div","mrow");row.dataset.container=i.container;row.dataset.action=i.action;
   const info=el("div","minfo");
   const top=el("div");top.appendChild(el("strong",null,i.container));
   top.appendChild(el("span","badge "+(i.running?"run":"stop"),i.running?"running":"stopped"));
   info.appendChild(top);
-  info.appendChild(el("div","hint","Monitor name: "+i.monitor_name+" · "+d.line));
+  info.appendChild(el("div","hint","Checks: "+i.checks));
+  if(i.action==="replace"){info.appendChild(el("div","hint","Replaces the old monitor. Its history is lost."));}
+  else if(i.action==="update"){info.appendChild(el("div","hint","Changes the address of the monitor. The history stays."));}
+  else{info.appendChild(el("div","hint","Monitor name: "+i.monitor_name+" · "+d.line));}
   info.appendChild(el("div","hint mmsg"));
   const btns=el("div","mbtns");
-  const add=el("button",null,"Add monitor");add.type="button";add.className="addbtn";add.onclick=()=>addOne(row,i.container);
+  const add=el("button",null,ACTIONS[i.action]||"Add monitor");add.type="button";add.className="addbtn";add.onclick=()=>addOne(row,i.container);
   const ex=el("button","plain","Exclude");ex.type="button";ex.className="plain exbtn";ex.onclick=()=>excludeOne(row,i.container);
   btns.appendChild(add);btns.appendChild(ex);row.appendChild(info);row.appendChild(btns);
   return row;
@@ -255,7 +269,7 @@ function removeRow(row){
   if(!sec.querySelector(".mrow")){sec.remove();}
   const left=document.querySelectorAll(".mrow").length;
   $("addall").disabled=left===0;
-  if(left===0){$("mrows").appendChild(el("p","note","Every container has a monitor."));}
+  if(left===0){$("mrows").appendChild(el("p","note","Every container has a correct monitor."));}
 }
 async function loadPending(){
   if(!$("manual")){return;}
@@ -266,7 +280,7 @@ async function loadPending(){
   $("mdefaults").textContent=d.defaults;
   const box=$("mrows");box.textContent="";
   $("addall").disabled=d.items.length===0;
-  if(!d.items.length){if(d.scanned_at){box.appendChild(el("p","note","Every container has a monitor."));}return;}
+  if(!d.items.length){if(d.scanned_at){box.appendChild(el("p","note","Every container has a correct monitor."));}return;}
   const groups={};
   d.items.forEach(i=>{const g=i.group||"No group";(groups[g]=groups[g]||[]).push(i);});
   const names=Object.keys(groups).filter(g=>g!=="No group").sort();
@@ -283,11 +297,11 @@ async function callJson(url,fields){
   return {ok:r.ok,data:d,status:r.status};
 }
 async function addOne(row,name){
-  setBusy(row,true,"Adding…");
+  setBusy(row,true,"Working…");
   try{
     const r=await callJson("/manual/add",[["container",name]]);
     const res=(r.data.results||[])[0];
-    if(r.ok&&res&&res.ok){showRow(row,"Added.",false);setTimeout(()=>removeRow(row),1500);}
+    if(r.ok&&res&&res.ok){showRow(row,res.message,false);setTimeout(()=>removeRow(row),1500);}
     else{setBusy(row,false);showRow(row,(res&&res.message)||r.data.message||("Error "+r.status),true);}
   }catch(e){setBusy(row,false);showRow(row,"The request failed.",true);}
   poll();
@@ -302,15 +316,18 @@ async function excludeOne(row,name){
 }
 async function addAll(){
   const rows=Array.from(document.querySelectorAll(".mrow"));
-  if(!rows.length||!confirm("Add "+rows.length+" monitors?")){return;}
+  const count=a=>rows.filter(r=>r.dataset.action===a).length;
+  let question="Add "+count("add")+", replace "+count("replace")+", and change the address of "+count("update")+" monitors?";
+  if(count("replace")){question+=" The history of the replaced monitors is lost.";}
+  if(!rows.length||!confirm(question)){return;}
   $("addall").disabled=true;
   rows.forEach(r=>setBusy(r,true,"Waiting…"));
   try{
-    const r=await callJson("/manual/add",[["all","1"]]);
+    const r=await callJson("/manual/add",rows.map(r=>["container",r.dataset.container]));
     const byName={};(r.data.results||[]).forEach(x=>{byName[x.container]=x;});
     rows.forEach(row=>{
       const res=byName[row.dataset.container];
-      if(res&&res.ok){showRow(row,"Added.",false);setTimeout(()=>removeRow(row),1500);}
+      if(res&&res.ok){showRow(row,res.message,false);setTimeout(()=>removeRow(row),1500);}
       else{setBusy(row,false);showRow(row,res?res.message:(r.data.message||"No result."),true);}
     });
   }catch(e){rows.forEach(row=>{setBusy(row,false);showRow(row,"The request failed.",true);});}
@@ -357,6 +374,7 @@ poll();
 def describe_defaults(s):
     """Text for the list of containers: what a new monitor gets."""
     parts = [
+        "service check" if s["monitor_type"] == "service" else "Docker container check",
         f"check every {s['monitor_interval']} s",
         f"{s['monitor_retries']} retries",
         f"retry every {s['retry_interval']} s",
@@ -447,6 +465,9 @@ def _raw_values(section, f):
             "remove_missing": "remove_missing" in f,
         }
     return {
+        "monitor_type": f.get("monitor_type", ""),
+        "server_ip": f.get("server_ip", ""),
+        "custom_addresses": f.get("custom_addresses", ""),
         "name_format": f.get("name_format", ""),
         "monitor_interval": f.get("monitor_interval", ""),
         "monitor_retries": f.get("monitor_retries", ""),
@@ -484,6 +505,8 @@ def save(section):
     if settings["mode"] == "manual" and old["mode"] != "manual":
         worker.run_now()  # Fill the list of containers.
         flash("Manual mode is on. A scan starts now.")
+    elif settings["mode"] == "manual" and section == "monitors":
+        worker.run_now()  # The type or the addresses can be different now.
     return redirect(url_for("index", _anchor=section))
 
 
@@ -578,7 +601,7 @@ def main():
     sync.log.info("kuma-sync v%s starts. Web page on port %d.", sync.__version__, UI_PORT)
     worker.start()
     from waitress import serve
-    # A long channel timeout, because "Add all" can take a while.
+    # A long channel timeout, because "Do all" can take a while.
     serve(app, host="0.0.0.0", port=UI_PORT, threads=4, channel_timeout=300)
 
 
