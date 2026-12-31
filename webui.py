@@ -117,6 +117,7 @@ fieldset.mode{border:1px solid var(--line);border-radius:6px;padding:.2rem .8rem
 .minfo{flex:1;min-width:200px}.mbtns{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}
 .badge{font-size:.7rem;border:1px solid var(--line);border-radius:10px;padding:.05rem .45rem;margin-left:.5rem;color:var(--muted)}
 .badge.run{color:var(--ok)}.badge.stop{color:var(--warn)}.badge.k-http,.badge.k-port{color:var(--accent)}
+.seg{align-items:center}.seg button{background:var(--bg);color:var(--text);border:1px solid var(--line)}.seg button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:var(--accent)}
 select{padding:.35rem .5rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
 """
 
@@ -141,8 +142,6 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <button class="plain" type="submit">Log out</button></form></div>
 
 {% for m in messages %}<div class="msg">{{ m }}</div>{% endfor %}
-{% if s.mode == 'dry_run' %}<div class="banner"><strong>Dry run is on.</strong> The helper changes nothing in Uptime Kuma. It only writes to the log what it would do.</div>{% endif %}
-{% if s.mode == 'manual' %}<div class="banner info"><strong>Manual mode is on.</strong> The helper adds nothing by itself. Use the buttons in the list of containers.</div>{% endif %}
 
 <div class="card"><h2>Status</h2>
 <dl><dt>State</dt><dd id="state">…</dd><dt>Last sync</dt><dd id="last">…</dd><dt>Result</dt><dd id="result">…</dd>
@@ -152,42 +151,30 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="pbar"><div class="pfill" id="pfill"></div></div>
 <div class="pline"><span id="pstage"></span><span id="ppct"></span></div></div>
 <form method="post" action="{{ url_for('sync_now') }}" class="row" id="syncform"><input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" id="syncbtn">{{ 'Scan now' if s.mode == 'manual' else 'Sync now' }}</button></form></div>
+<button type="submit" id="syncbtn">Scan now</button></form></div>
 
-{% if s.mode == 'manual' %}
 <div class="card" id="manual"><h2>Containers that need an action</h2>
+<p class="note">The helper adds or changes a monitor only when you select a button.</p>
 <p class="note" id="mscan">…</p><p class="note" id="mdefaults"></p>
 <div class="row" style="margin-top:.2rem"><button type="button" id="addall" disabled>Do all</button></div>
 <div id="mrows"></div></div>
-{% endif %}
 
 <form method="post" action="{{ url_for('save', section='app') }}" class="card" id="app"><h2>kuma-sync settings</h2>
-<p class="note">How this helper works: when it checks, which containers it uses, and whether it changes anything.</p>
+<p class="note">How this helper works: when it scans, and which containers it uses.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<fieldset class="mode"><legend>Mode</legend>
-<label class="check"><input type="radio" name="mode" value="auto" {{ 'checked' if s.mode == 'auto' }}><span>Automatic<br><span class="hint">The helper adds, changes, moves, and deletes by itself.</span></span></label>
-<label class="check"><input type="radio" name="mode" value="manual" {{ 'checked' if s.mode == 'manual' }}><span>Manual<br><span class="hint">The helper only scans. You add or change each monitor with a button.</span></span></label>
-<label class="check"><input type="radio" name="mode" value="dry_run" {{ 'checked' if s.mode == 'dry_run' }}><span>Dry run<br><span class="hint">The helper changes nothing. It writes to the log what it would do.</span></span></label>
-</fieldset>
-<label for="sync_interval">Sync interval (seconds)</label><p class="hint">Time between two checks. Minimum 30.</p>
+<label for="sync_interval">Scan interval (seconds)</label><p class="hint">Time between two scans. A scan changes nothing. Minimum 30.</p>
 <input id="sync_interval" name="sync_interval" type="number" min="30" value="{{ s.sync_interval }}">
 <label for="exclude">Excluded containers</label><p class="hint">Container names. One for each line, or separated by commas.</p>
 <textarea id="exclude" name="exclude" rows="3">{{ s.exclude|join('\\n') }}</textarea>
 <label class="check"><input type="checkbox" name="include_stopped" {{ 'checked' if s.include_stopped }}> Also monitor stopped containers</label>
-<label class="check"><input type="checkbox" name="remove_missing" {{ 'checked' if s.remove_missing }}><span>Delete monitors of removed containers<br><span class="hint">Only monitors that this helper created. Used only in Automatic mode.</span></span></label>
 <div class="row"><button type="submit">Save kuma-sync settings</button></div></form>
 
 <form method="post" action="{{ url_for('save', section='monitors') }}" class="card" id="monitors"><h2>Uptime Kuma monitor settings</h2>
-<p class="note">What the helper gives to the monitors that it creates in Uptime Kuma. Existing monitors do not change, except for the monitor type, the server IP, and the custom addresses.</p>
+<p class="note">What the helper gives to the monitors that it creates in Uptime Kuma. Existing monitors do not change, except for the server IP, the custom addresses, and the checks for each container.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<fieldset class="mode"><legend>Monitor type</legend>
-<label class="check"><input type="radio" name="monitor_type" value="service" {{ 'checked' if s.monitor_type == 'service' }}><span>Service<br><span class="hint">Checks the web page of the container (WebUI address in Unraid). Without a web page: checks the first TCP port. Without a port: checks the container.</span></span></label>
-<label class="check"><input type="radio" name="monitor_type" value="docker" {{ 'checked' if s.monitor_type == 'docker' }}><span>Docker container<br><span class="hint">Checks only that the container runs.</span></span></label>
-<p class="hint" style="margin-top:.6rem"><strong>If you change the type, the helper replaces the monitors that it created. Their history is lost.</strong> Automatic mode does this at the next sync. Do a dry run first.</p>
-</fieldset>
-<label for="server_ip">Server IP</label><p class="hint">LAN address of your server, without http:// and without a port. Used for the Service type.</p>
+<label for="server_ip">Server IP</label><p class="hint">LAN address of your server, without http:// and without a port. Used for the check <strong>Address</strong>.</p>
 <input id="server_ip" name="server_ip" type="text" maxlength="254" value="{{ s.server_ip }}">
-<label for="custom_addresses">Custom addresses</label><p class="hint">Optional. Used for the Service type. One line for each container: name = address. Use http://, https://, tcp://host:port, or the word docker (checks only the container).<br>Example: netdata = http://netdata:19999</p>
+<label for="custom_addresses">Custom addresses</label><p class="hint">Optional. Used for the check <strong>Address</strong>. One line for each container: name = address. Use http://, https://, tcp://host:port, or the word docker (checks only the container).<br>Example: netdata = http://netdata:19999</p>
 <textarea id="custom_addresses" name="custom_addresses" rows="4">{% for name, address in s.custom_addresses.items() %}{{ name }} = {{ address }}
 {% endfor %}</textarea>
 <label for="name_format">Name format</label><p class="hint">{name} = container name. {Name} = container name with a capital first letter. Example: Docker - {Name}</p>
@@ -203,32 +190,34 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <label class="check"><input type="checkbox" name="use_default_notifications" {{ 'checked' if s.use_default_notifications }}><span>Use the notifications that are marked Default in Uptime Kuma<br><span class="hint">The helper reads the list from Uptime Kuma when it creates a monitor.</span></span></label>
 <label for="tags">Tags</label><p class="hint">Tag names for new monitors, separated by commas. The helper creates a tag that does not exist.</p>
 <input id="tags" name="tags" type="text" value="{{ s.tags|join(', ') }}">
-<label class="check"><input type="checkbox" name="folder_groups" {{ 'checked' if s.folder_groups }}><span>Make groups from Folder View folders<br><span class="hint">In Automatic mode, this also moves the monitors that the helper created before.</span></span></label>
+<label class="check"><input type="checkbox" name="folder_groups" {{ 'checked' if s.folder_groups }}><span>Make groups from Folder View folders<br><span class="hint">A new monitor goes into its group when you add it. The helper does not move monitors that exist.</span></span></label>
 <label for="ungrouped_group">Group for containers in no folder</label><p class="hint">Optional. Leave empty for no group. Used only when folder groups are on.</p>
 <input id="ungrouped_group" name="ungrouped_group" type="text" maxlength="100" value="{{ s.ungrouped_group }}">
 <div class="row"><button type="submit">Save monitor settings</button></div></form>
 
 <form method="post" action="{{ url_for('save', section='checks') }}" class="card" id="checks"><h2>Checks for each container</h2>
-<p class="note">What each container is checked by, and why. <strong>Auto</strong> follows the monitor type above. <strong>Address</strong> checks the web page or the TCP port. <strong>Container</strong> checks only that the container runs.</p>
-<p class="hint"><strong>If a choice changes the check type, the helper replaces the monitor that it created. The history of the old monitor is lost.</strong> Automatic mode does this at the next sync. Do a dry run first. The list shows the containers that the helper monitors now.</p>
+<p class="note">What each container is checked by, and why. <strong>Container</strong> checks only that the container runs. This is the default. <strong>Address</strong> checks the web page. Without a web page, it checks the first TCP port. A button saves the choice at once.</p>
+<p class="hint"><strong>If a choice changes the check type, the helper replaces the monitor that it created. The history of the old monitor is lost.</strong> The helper changes the monitor only when you select the button in the list above. The list shows the containers that the helper monitors now.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="mrow"><label class="check"><input type="checkbox" id="selall"><span>Select all</span></label>
+<div class="mbtns seg"><span class="hint">Set the selected containers:</span>
+<button type="submit" name="bulk" value="container">Container</button><button type="submit" name="bulk" value="address">Address</button></div></div>
 {% if checks_error %}<div class="msg bad">{{ checks_error }}</div>{% endif %}
 {% if not checks and not checks_error %}<p class="note">No containers to show.</p>{% endif %}
-{% for r in checks %}<div class="mrow"><div class="minfo">
-<div><strong>{{ r.container }}</strong><span class="badge k-{{ r.kind }}">{{ r.kind_label }}</span>{% if not r.running %}<span class="badge stop">stopped</span>{% endif %}</div>
+{% for r in checks %}<div class="mrow" id="c-{{ r.container }}"><div class="minfo">
+<div><label class="check" style="display:inline-flex;margin-right:.5rem"><input type="checkbox" name="sel" value="{{ r.container }}" aria-label="Select {{ r.container }}"></label><strong>{{ r.container }}</strong><span class="badge k-{{ r.kind }}">{{ r.kind_label }}</span>{% if not r.running %}<span class="badge stop">stopped</span>{% endif %}</div>
 <div class="hint">Checks: {{ r.checks }} · {{ r.reason }}</div>
 {% if r.other %}<div class="hint">{{ r.other }}</div>{% endif %}</div>
-<div class="mbtns"><select name="ov:{{ r.container }}" aria-label="Check for {{ r.container }}">
-<option value="auto" {{ 'selected' if r.override == 'auto' }}>Auto</option>
-<option value="address" {{ 'selected' if r.override == 'address' }}>Address</option>
-<option value="container" {{ 'selected' if r.override == 'container' }}>Container</option></select></div></div>
-{% endfor %}
-<div class="row"><button type="submit">Save container checks</button></div></form>
+<div class="mbtns seg" role="group" aria-label="Check for {{ r.container }}">
+<button type="submit" name="set" value="{{ r.container }}|container" aria-pressed="{{ 'true' if r.choice == 'container' else 'false' }}">Container</button>
+<button type="submit" name="set" value="{{ r.container }}|address" aria-pressed="{{ 'true' if r.choice == 'address' else 'false' }}">Address</button></div></div>
+{% endfor %}</form>
 
 <div class="card"><h2>Log</h2><pre id="log">…</pre></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
+if($("selall")){$("selall").addEventListener("change",e=>{document.querySelectorAll('input[name="sel"]').forEach(b=>{b.checked=e.target.checked;});});}
 const CSRF=document.body.dataset.csrf;
 let pending=false,clickTime=0,timer=null,seenVersion=-1;
 
@@ -392,7 +381,7 @@ poll();
 def describe_defaults(s):
     """Text for the list of containers: what a new monitor gets."""
     parts = [
-        "service check" if s["monitor_type"] == "service" else "Docker container check",
+        "container or address check (see Checks for each container)",
         f"check every {s['monitor_interval']} s",
         f"{s['monitor_retries']} retries",
         f"retry every {s['retry_interval']} s",
@@ -483,25 +472,29 @@ SECTIONS = {
 def _raw_values(section, f, old):
     """Read only the fields of one section. A save in one section never changes the other."""
     if section == "checks":
-        # The form has only the containers in the list. The choices for other containers stay.
-        overrides = dict(old["overrides"])
-        for key, value in f.items():
-            if key.startswith("ov:"):
-                if value in sync.OVERRIDE_VALUES:
-                    overrides[key[3:]] = value
-                else:
-                    overrides.pop(key[3:], None)
-        return {"overrides": overrides}
+        # A button sets one container ("set") or the selected containers ("bulk").
+        # The choices for other containers stay.
+        checks = dict(old["checks"])
+        if f.get("bulk"):
+            changes = {name: f["bulk"] for name in f.getlist("sel")}
+        else:
+            name, _, choice = f.get("set", "").partition("|")
+            changes = {name: choice}
+        for name, choice in changes.items():
+            if choice == "address":
+                checks[name] = "address"
+            elif choice == "container":
+                checks.pop(name, None)
+            else:
+                checks[name] = choice  # clean_checks gives the error
+        return {"checks": checks}
     if section == "app":
         return {
-            "mode": f.get("mode", ""),
             "sync_interval": f.get("sync_interval", ""),
             "exclude": f.get("exclude", ""),
             "include_stopped": "include_stopped" in f,
-            "remove_missing": "remove_missing" in f,
         }
     return {
-        "monitor_type": f.get("monitor_type", ""),
         "server_ip": f.get("server_ip", ""),
         "custom_addresses": f.get("custom_addresses", ""),
         "name_format": f.get("name_format", ""),
@@ -523,6 +516,21 @@ def save(section):
         abort(404)
     check_csrf()
     title = SECTIONS[section]["title"]
+    anchor = section
+    if section == "checks":
+        if request.form.get("bulk"):
+            if request.form["bulk"] not in sync.CHECK_VALUES:
+                flash("Choose Address or Container for the selected containers.")
+                return redirect(url_for("index", _anchor=section))
+            if not request.form.getlist("sel"):
+                flash("Select at least one container first.")
+                return redirect(url_for("index", _anchor=section))
+        else:
+            name, _, choice = request.form.get("set", "").partition("|")
+            if choice not in sync.CHECK_VALUES or not name:
+                flash("Choose Address or Container for a container.")
+                return redirect(url_for("index", _anchor=section))
+            anchor = f"c-{name}"
     old = sync.load_settings()
     settings, errors = sync.clean_settings(_raw_values(section, request.form, old), old)
     if errors:
@@ -537,13 +545,16 @@ def save(section):
         return redirect(url_for("index", _anchor=section))
     worker.set_interval(settings["sync_interval"])
     sync.log.info("%s saved from the web page.", title)
-    flash(f"{title} saved. The next sync uses them.")
-    if settings["mode"] == "manual" and old["mode"] != "manual":
-        worker.run_now()  # Fill the list of containers.
-        flash("Manual mode is on. A scan starts now.")
-    elif settings["mode"] == "manual" and section in ("monitors", "checks"):
-        worker.run_now()  # The type, the addresses, or the checks can be different now.
-    return redirect(url_for("index", _anchor=section))
+    if section == "checks":
+        if request.form.get("bulk"):
+            count = len(request.form.getlist("sel"))
+            flash(f"{count} containers set to {request.form['bulk']}. A scan starts now.")
+        else:
+            flash(f"{name}: the check is now {choice}. A scan starts now.")
+    else:
+        flash(f"{title} saved. A scan starts now.")
+    worker.run_now()  # The list of containers that need an action can be different now.
+    return redirect(url_for("index", _anchor=anchor))
 
 
 @app.route("/sync", methods=["POST"])
@@ -557,21 +568,10 @@ def sync_now():
     return redirect(url_for("index"))
 
 
-def _manual_only():
-    """Return an error response if manual mode is off."""
-    if sync.load_settings()["mode"] != "manual":
-        return jsonify(ok=False, message="Manual mode is not on.", results=[],
-                       version=worker.pending_version), 409
-    return None
-
-
 @app.route("/manual/add", methods=["POST"])
 @login_required
 def manual_add():
     check_csrf()
-    refused = _manual_only()
-    if refused:
-        return refused
     if request.form.get("all") == "1":
         names = None
     else:
@@ -587,9 +587,6 @@ def manual_add():
 @login_required
 def manual_exclude():
     check_csrf()
-    refused = _manual_only()
-    if refused:
-        return refused
     name = request.form.get("container", "").strip()
     if name not in {p["container"] for p in worker.pending}:
         return jsonify(ok=False, message="This container is not in the list.",

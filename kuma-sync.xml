@@ -29,5 +29,4 @@
   <Config Name="DOCKER_HOST_NAME" Target="DOCKER_HOST_NAME" Default="" Mode="" Description="Name of the Docker host in Uptime Kuma. Optional if Uptime Kuma has only one Docker host." Type="Variable" Display="always" Required="false" Mask="false"/>
   <Config Name="UI_USERNAME" Target="UI_USERNAME" Default="admin" Mode="" Description="User name for the settings page." Type="Variable" Display="always" Required="true" Mask="false">admin</Config>
   <Config Name="UI_PASSWORD" Target="UI_PASSWORD" Default="" Mode="" Description="Password for the settings page. The page does not start if this is empty." Type="Variable" Display="always" Required="true" Mask="true"/>
-  <Config Name="DRY_RUN" Target="DRY_RUN" Default="true" Mode="" Description="First default only. true = change nothing, only write to the log. Change it later on the settings page." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
 </Container>
