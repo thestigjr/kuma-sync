@@ -116,7 +116,8 @@ fieldset.mode{border:1px solid var(--line);border-radius:6px;padding:.2rem .8rem
 .mrow{display:flex;justify-content:space-between;gap:.8rem;flex-wrap:wrap;padding:.5rem 0;border-top:1px solid var(--line)}
 .minfo{flex:1;min-width:200px}.mbtns{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}
 .badge{font-size:.7rem;border:1px solid var(--line);border-radius:10px;padding:.05rem .45rem;margin-left:.5rem;color:var(--muted)}
-.badge.run{color:var(--ok)}.badge.stop{color:var(--warn)}
+.badge.run{color:var(--ok)}.badge.stop{color:var(--warn)}.badge.k-http,.badge.k-port{color:var(--accent)}
+select{padding:.35rem .5rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
 """
 
 LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -206,6 +207,23 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <label for="ungrouped_group">Group for containers in no folder</label><p class="hint">Optional. Leave empty for no group. Used only when folder groups are on.</p>
 <input id="ungrouped_group" name="ungrouped_group" type="text" maxlength="100" value="{{ s.ungrouped_group }}">
 <div class="row"><button type="submit">Save monitor settings</button></div></form>
+
+<form method="post" action="{{ url_for('save', section='checks') }}" class="card" id="checks"><h2>Checks for each container</h2>
+<p class="note">What each container is checked by, and why. <strong>Auto</strong> follows the monitor type above. <strong>Address</strong> checks the web page or the TCP port. <strong>Container</strong> checks only that the container runs.</p>
+<p class="hint"><strong>If a choice changes the check type, the helper replaces the monitor that it created. The history of the old monitor is lost.</strong> Automatic mode does this at the next sync. Do a dry run first. The list shows the containers that the helper monitors now.</p>
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if checks_error %}<div class="msg bad">{{ checks_error }}</div>{% endif %}
+{% if not checks and not checks_error %}<p class="note">No containers to show.</p>{% endif %}
+{% for r in checks %}<div class="mrow"><div class="minfo">
+<div><strong>{{ r.container }}</strong><span class="badge k-{{ r.kind }}">{{ r.kind_label }}</span>{% if not r.running %}<span class="badge stop">stopped</span>{% endif %}</div>
+<div class="hint">Checks: {{ r.checks }} · {{ r.reason }}</div>
+{% if r.other %}<div class="hint">{{ r.other }}</div>{% endif %}</div>
+<div class="mbtns"><select name="ov:{{ r.container }}" aria-label="Check for {{ r.container }}">
+<option value="auto" {{ 'selected' if r.override == 'auto' }}>Auto</option>
+<option value="address" {{ 'selected' if r.override == 'address' }}>Address</option>
+<option value="container" {{ 'selected' if r.override == 'container' }}>Container</option></select></div></div>
+{% endfor %}
+<div class="row"><button type="submit">Save container checks</button></div></form>
 
 <div class="card"><h2>Log</h2><pre id="log">…</pre></div>
 </main>
@@ -435,12 +453,19 @@ def logout():
 @app.route("/")
 @login_required
 def index():
+    settings = sync.load_settings()
+    try:
+        checks, checks_error = sync.plan(settings), ""
+    except Exception as exc:  # The page must work if Docker does not answer.
+        checks, checks_error = [], f"Cannot read the Docker containers: {exc}"
     return render_template_string(
         MAIN_PAGE,
         style=STYLE,
         version=sync.__version__,
         csrf=csrf_token(),
-        s=sync.load_settings(),
+        s=settings,
+        checks=checks,
+        checks_error=checks_error,
         messages=get_flashed_messages(),
         kuma_url=sync.KUMA_URL,
         folder_file=sync.FOLDER_FILE,
@@ -451,11 +476,22 @@ def index():
 SECTIONS = {
     "app": {"title": "kuma-sync settings"},
     "monitors": {"title": "Monitor settings"},
+    "checks": {"title": "Container checks"},
 }
 
 
-def _raw_values(section, f):
+def _raw_values(section, f, old):
     """Read only the fields of one section. A save in one section never changes the other."""
+    if section == "checks":
+        # The form has only the containers in the list. The choices for other containers stay.
+        overrides = dict(old["overrides"])
+        for key, value in f.items():
+            if key.startswith("ov:"):
+                if value in sync.OVERRIDE_VALUES:
+                    overrides[key[3:]] = value
+                else:
+                    overrides.pop(key[3:], None)
+        return {"overrides": overrides}
     if section == "app":
         return {
             "mode": f.get("mode", ""),
@@ -488,7 +524,7 @@ def save(section):
     check_csrf()
     title = SECTIONS[section]["title"]
     old = sync.load_settings()
-    settings, errors = sync.clean_settings(_raw_values(section, request.form), old)
+    settings, errors = sync.clean_settings(_raw_values(section, request.form, old), old)
     if errors:
         for err in errors:
             flash(err)
@@ -505,8 +541,8 @@ def save(section):
     if settings["mode"] == "manual" and old["mode"] != "manual":
         worker.run_now()  # Fill the list of containers.
         flash("Manual mode is on. A scan starts now.")
-    elif settings["mode"] == "manual" and section == "monitors":
-        worker.run_now()  # The type or the addresses can be different now.
+    elif settings["mode"] == "manual" and section in ("monitors", "checks"):
+        worker.run_now()  # The type, the addresses, or the checks can be different now.
     return redirect(url_for("index", _anchor=section))
 
 

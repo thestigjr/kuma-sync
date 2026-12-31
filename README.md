@@ -2,13 +2,14 @@
 
 A small Docker container for Unraid. It adds an [Uptime Kuma](https://github.com/louislam/uptime-kuma) monitor for each Docker container that has no monitor. The monitor can check the web page or the TCP port of the service, or only the container. Settings are in a web page.
 
-**Status: v0.4.0. Not tested on many setups. Do a dry run first.**
+**Status: v0.5.0. Not tested on many setups. Do a dry run first.**
 
 ## What it does
 
 - Reads the container list from the Docker socket (read-only).
 - Adds a monitor in Uptime Kuma for each container that has none. This is automatic, or by a button for each container (manual mode).
 - Checks the service, not only the container (monitor type **Service**). A container can run while the service in it does not work. See *Monitor types*.
+- Lets you choose the check for each container: the container, or its address. See *Checks for each container*.
 - Optional: puts each monitor in a group. The groups come from your [Folder View 3](https://github.com/nicandr0/folder.view3) folders.
 - Optional: gives each new monitor tags, the default notifications, and a name format.
 - Optional: deletes the monitors of containers that you removed.
@@ -51,6 +52,8 @@ Do not use `localhost` in `KUMA_URL`. Use the IP address of your server.
 1. Push your changes to the `main` branch. The GitHub Actions workflow builds a new image.
 2. Wait for a green check mark in the **Actions** tab.
 3. In the Unraid **Docker** tab, select **Check for Updates**. Select **update ready** (or **apply update**) for `kuma-sync`.
+
+**Update from version 0.4.0 to 0.5.0:** Nothing changes until you set a choice for a container. The new card **Checks for each container** shows what each container gets. See *Checks for each container*.
 
 **Update from version 0.3.x to 0.4.0:** The monitor type stays **Docker container** until you change it on the web page. To change it safely:
 
@@ -113,6 +116,30 @@ my-script = docker
 - A container name in the address (first example) works only if Uptime Kuma is in the same custom Docker network.
 - Do not put a password or a token in an address. The helper saves the address as plain text.
 
+## Checks for each container
+
+The card **Checks for each container** is on the web page, below the monitor settings. It shows one line for each container that the helper monitors now. Each line shows:
+
+- the check that the container gets (container, web page, or TCP port),
+- the address, if there is one,
+- the reason for the choice,
+- a menu with three choices.
+
+| Choice | What the helper does |
+| --- | --- |
+| **Auto** | Follows the monitor type. With **Service**: the first item in the list in *Monitor types*. With **Docker container**: checks the container. |
+| **Address** | Checks the web page. If the container has no web address, it checks the first published TCP port. If it has neither, it checks the container. |
+| **Container** | Checks only that the container runs. |
+
+Use this for a few containers that must be different. For example, set the monitor type to **Docker container** and set **Address** only for the containers that have a web page. Or set the monitor type to **Service** and set **Container** for a container that has no real service.
+
+- A custom address for the container is used with **Address** and with **Auto** (type **Service**).
+- **Container** wins over a custom address.
+- The choices are saved in `settings.json` in the `/config` folder. A saved choice for a container that is not in the list stays. Select **Auto** to remove a choice.
+- The list reads the Docker containers only. It does not need Uptime Kuma.
+- **If a choice changes the check type, the helper replaces the monitor that it created. The history of the old monitor is lost.** In automatic mode, this happens at the next sync. Do a dry run first. In manual mode, the container list shows the change, and you select the button.
+- A monitor that you made yourself is not changed.
+
 **Changes to existing monitors.** The helper changes only monitors that it created.
 
 - If the type changes (for example, from Docker Container to HTTP), the helper adds the new monitor and then deletes the old one. **The history of the old monitor is lost.** Changes that you made in the old monitor are lost too. The new monitor gets the current settings. A paused monitor stays paused.
@@ -156,6 +183,7 @@ my-script = docker
 | Monitor type | Docker container | Service or Docker container. See *Monitor types*. |
 | Server IP | IP address in `KUMA_URL` | LAN address of your server. Empty if `KUMA_URL` has a name. |
 | Custom addresses | none | One line for each container: `name = address`. |
+| Checks for each container | Auto | Auto, Address, or Container for each container. See *Checks for each container*. |
 | Name format | `{name}` | The friendly name. `{name}` = container name. `{Name}` = container name with a capital first letter. You can add text, for example `Docker - {Name}`. |
 | Heartbeat interval | 60 s | Check interval. Minimum 20. |
 | Retries | 1 | Failed checks before the monitor is down. |
@@ -166,7 +194,7 @@ my-script = docker
 | Folder groups | off | Make groups from Folder View 3 folders. In Automatic mode, this also moves the monitors that the helper created before. |
 | Group for containers in no folder | empty | Optional. Empty = no group. |
 
-These settings apply only to monitors that the helper creates from now on. Existing monitors do not change, except for the monitor type, the server IP, and the custom addresses.
+These settings apply only to monitors that the helper creates from now on. Existing monitors do not change, except for the monitor type, the server IP, the custom addresses, and the checks for each container.
 
 **Notifications.** The "Default" mark in Uptime Kuma applies, as far as we know, only to monitors that you create in the Uptime Kuma form. A monitor that this helper creates has no notifications unless this setting is on. The helper reads the list of Default notifications from Uptime Kuma at each sync.
 
@@ -200,6 +228,7 @@ When you select **Sync now** or **Scan now**, when a timed sync starts, or when 
 | Manual mode: the list is empty | Select **Scan now**. Check that the containers are running (or turn on stopped containers), and that they are not in the excluded containers. |
 | A web page monitor is down, but the page opens in your browser | Open the monitor in Uptime Kuma and read the error. Then set a custom address for the container. |
 | `port ... is not published` in the log | The container has no open port for its WebUI address. Set a custom address. |
+| A container has the wrong check type (container, web page, or port) | Look at the line for the container in **Checks for each container**. It shows the reason. Change the menu to **Address** or **Container**. |
 | A tag or a notification is missing on a new monitor | Read the log. A failed tag does not stop the add, and the log shows a warning. |
 
 ## Security

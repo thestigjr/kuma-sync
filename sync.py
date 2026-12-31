@@ -23,6 +23,9 @@ Environment variables that give the first default of a setting
   NAME_FORMAT, MONITOR_INTERVAL, MONITOR_RETRIES, RETRY_INTERVAL,
   RESEND_INTERVAL, USE_DEFAULT_NOTIFICATIONS, FOLDER_GROUPS,
   UNGROUPED_GROUP, TAGS, MONITOR_TYPE (service, docker), SERVER_IP
+
+The check of one container (address or container) is set in the web page.
+It is saved in settings.json under "overrides".
 """
 
 import json
@@ -39,7 +42,7 @@ from urllib.parse import urlsplit
 import docker
 from uptime_kuma_api import MonitorType, UptimeKumaApi
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 # The helper writes this text in the description of each monitor and group
 # that it creates. The helper moves or deletes only items with this text.
@@ -49,6 +52,10 @@ MODES = ("auto", "manual", "dry_run")
 
 # service = check the web page or the TCP port. docker = check only the container.
 MONITOR_TYPES = ("service", "docker")
+# The choice of the user for one container. Without a choice, the monitor type decides (auto).
+OVERRIDE_VALUES = ("address", "container")
+_CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")
+MAX_OVERRIDES = 1000
 WEBUI_LABEL = "net.unraid.docker.webui"  # Unraid keeps the WebUI address in this label.
 # A login page can answer with 401 or 403. The service works, so this is "up".
 ACCEPTED_CODES = ["200-299", "401", "403"]
@@ -197,6 +204,7 @@ def env_defaults():
         "monitor_type": monitor_type,
         "server_ip": default_server_ip(),
         "custom_addresses": {},
+        "overrides": {},
         "name_format": os.environ.get("NAME_FORMAT", "{name}").strip() or "{name}",
         "monitor_interval": _env_int("MONITOR_INTERVAL", 60),
         "monitor_retries": _env_int("MONITOR_RETRIES", 1),
@@ -218,6 +226,27 @@ _INT_LIMITS = {
     "resend_interval": (0, 1000),
 }
 _BOOLS = ("include_stopped", "remove_missing", "use_default_notifications", "folder_groups")
+
+
+def clean_overrides(value):
+    """Check the choices for single containers. Return (dict, errors).
+
+    A choice "auto" (or an empty one) is not saved: no entry means auto.
+    """
+    if not isinstance(value, dict):
+        return {}, ["overrides must be a list of container names with a choice."]
+    result, errors = {}, []
+    if len(value) > MAX_OVERRIDES:
+        return {}, [f"overrides: use {MAX_OVERRIDES} containers or fewer."]
+    for name, choice in value.items():
+        name, choice = str(name).strip(), str(choice).strip().lower()
+        if not _CONTAINER_NAME.fullmatch(name):
+            errors.append(f'overrides: "{name[:60]}" is not a container name.')
+        elif choice in OVERRIDE_VALUES:
+            result[name] = choice
+        elif choice not in ("", "auto"):
+            errors.append(f'overrides: "{name}": the choice must be auto, address, or container.')
+    return result, errors
 
 
 def clean_settings(raw, base):
@@ -269,6 +298,11 @@ def clean_settings(raw, base):
         errors.extend(custom_errors)
         if not custom_errors:
             settings["custom_addresses"] = custom
+    if "overrides" in raw:
+        overrides, override_errors = clean_overrides(raw["overrides"])
+        errors.extend(override_errors)
+        if not override_errors:
+            settings["overrides"] = overrides
     if "monitor_type" in raw and settings["monitor_type"] == "service" and not settings["server_ip"]:
         errors.append("server_ip is required for the monitor type Service.")
     if "ungrouped_group" in raw:
@@ -386,20 +420,32 @@ def published_ports(attrs):
 def _docker_fallback(reason):
     """A Docker monitor, because the address is not known. certain = False: never replace
     a web page or port monitor with this."""
-    return {"kind": "docker", "certain": False, "note": reason}
+    return {"kind": "docker", "certain": False, "note": reason, "source": "fallback"}
 
 
 def find_target(name, attrs, settings):
     """Decide what the monitor of one container checks.
 
-    Order: custom address, WebUI address of Unraid, first published TCP port, container.
+    1. The choice of the user for this container (override): container, or address.
+    2. Without a choice, the monitor type: Docker container, or Service.
+    The check of the address uses: custom address, WebUI address of Unraid,
+    first published TCP port, container.
+    "source" tells why the helper chose this check.
     """
-    if settings["monitor_type"] != "service":
-        return {"kind": "docker", "certain": True}
+    override = settings["overrides"].get(name)
+    if override == "container":
+        return {"kind": "docker", "certain": True, "source": "override"}
+    if override != "address" and settings["monitor_type"] != "service":
+        return {"kind": "docker", "certain": True, "source": "type"}
     custom = settings["custom_addresses"].get(name)
     if custom:
-        return dict(parse_address(custom), certain=True)
+        return dict(parse_address(custom), certain=True, source="custom")
+    return service_target(attrs, settings)
 
+
+def service_target(attrs, settings):
+    """The address of the service in a container: WebUI address of Unraid, or first published
+    TCP port. If no address is known, the check is the container (certain = False)."""
     server = settings["server_ip"]
     ports = published_ports(attrs)
     host_mode = (attrs.get("HostConfig") or {}).get("NetworkMode") == "host"
@@ -431,14 +477,14 @@ def find_target(name, attrs, settings):
             target = None
         if not target or target["kind"] != "http":
             return _docker_fallback("the WebUI address of Unraid is not valid")
-        return dict(target, certain=True)
+        return dict(target, certain=True, source="label")
 
     tcp = sorted((c, h) for (c, proto), h in ports.items() if proto == "tcp")
     if tcp:
         if not server:
             return _docker_fallback("the server IP is not set")
-        return {"kind": "port", "hostname": server, "port": tcp[0][1], "certain": True}
-    return {"kind": "docker", "certain": False}
+        return {"kind": "port", "hostname": server, "port": tcp[0][1], "certain": True, "source": "port"}
+    return {"kind": "docker", "certain": False, "source": "none"}
 
 
 def describe_target(target):
@@ -449,6 +495,63 @@ def describe_target(target):
     if target["kind"] == "port":
         return f"TCP port {target['hostname']}:{target['port']}"
     return "Docker container"
+
+
+KIND_LABELS = {"http": "web page", "port": "TCP port", "docker": "container"}
+
+
+def target_reason(target):
+    """Why the helper chose this check. Short text for the web page."""
+    source = target.get("source")
+    if source == "override":
+        return "You chose the container check."
+    if source == "type":
+        return "The monitor type is Docker container."
+    if source == "custom":
+        return "Custom address."
+    if source == "label":
+        return "Unraid WebUI address."
+    if source == "port":
+        return "First published TCP port."
+    if source == "fallback":
+        return f"No address found: {target.get('note')}."
+    return "No address found: the container has no published port."
+
+
+def plan(settings):
+    """For the web page: what each container is checked by, and why.
+
+    The list has the containers that the helper monitors. It reads Docker only.
+    "address" is the address that the container has, if the check is the container.
+    """
+    client = docker.from_env()
+    try:
+        containers = client.containers.list(all=True)
+    finally:
+        client.close()
+    wanted = select_containers(containers, settings)
+    address_settings = dict(settings, monitor_type="service", overrides={})
+    rows = []
+    for c in sorted(containers, key=lambda c: c.name.lower()):
+        if c.name not in wanted:
+            continue
+        target = find_target(c.name, c.attrs, settings)
+        row = {
+            "container": c.name,
+            "running": c.status == "running",
+            "override": settings["overrides"].get(c.name, "auto"),
+            "kind": target["kind"],
+            "kind_label": KIND_LABELS[target["kind"]],
+            "checks": describe_target(target),
+            "reason": target_reason(target),
+            "other": "",
+        }
+        if target["kind"] == "docker" and target.get("source") in ("override", "type"):
+            address = find_target(c.name, c.attrs, address_settings)
+            row["other"] = (f"Address available: {describe_target(address)}." if address["kind"] != "docker"
+                            else target_reason(address))
+        rows.append(row)
+    return rows
 
 
 def target_fields(target, interval):
@@ -578,12 +681,12 @@ class Syncer:
         self.targets = {
             c.name: find_target(c.name, c.attrs, self.s) for c in containers if c.name in self.wanted
         }
+        for name in sorted(self.targets):
+            note = self.targets[name].get("note")
+            if note:
+                log_once(f'Container "{name}": {note}. A new monitor checks only the container. '
+                         "To check the service, set a custom address.")
         if self.s["monitor_type"] == "service":
-            for name in sorted(self.targets):
-                note = self.targets[name].get("note")
-                if note:
-                    log_once(f'Container "{name}": {note}. A new monitor checks only the container. '
-                             "To check the service, set a custom address.")
             for name in sorted(set(self.s["custom_addresses"]) - self.all_names):
                 log_once(f'Custom address: there is no container with the name "{name}".')
         # Read the folders before any change. If this fails, nothing changes.
