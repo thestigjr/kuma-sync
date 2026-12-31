@@ -94,6 +94,10 @@ STYLE = """
 *{box-sizing:border-box}body{margin:0;padding:1rem;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 main{max-width:760px;margin:0 auto}h1{font-size:1.4rem;margin:.2rem 0 1rem}h2{font-size:1.05rem;margin:0 0 .6rem}h3{font-size:.95rem;margin:.9rem 0 .1rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:1rem;margin-bottom:1rem}
+details.card>summary{cursor:pointer;list-style:none;border-radius:4px}details.card>summary::-webkit-details-marker{display:none}
+details.card>summary h2{display:inline;margin:0}details.card>summary h2::before{content:"▸ ";color:var(--muted,#888)}
+details.card[open]>summary{margin-bottom:.6rem}details.card[open]>summary h2::before{content:"▾ "}
+details.card>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 label{display:block;margin:.7rem 0 .2rem;font-weight:600}.hint{color:var(--muted);font-size:.85rem;margin:0 0 .2rem;font-weight:400}
 input[type=text],input[type=number],input[type=password],textarea{width:100%;padding:.45rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
 .check{display:flex;gap:.5rem;align-items:flex-start;margin:.7rem 0 0;font-weight:600}.check input{margin-top:.3rem}
@@ -143,7 +147,7 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 
 {% for m in messages %}<div class="msg">{{ m }}</div>{% endfor %}
 
-<div class="card"><h2>Status</h2>
+<details class="card" id="status-card" data-open="1"><summary><h2>Status</h2></summary>
 <dl><dt>State</dt><dd id="state">…</dd><dt>Last sync</dt><dd id="last">…</dd><dt>Result</dt><dd id="result">…</dd>
 <dt>Uptime Kuma</dt><dd>{{ kuma_url or 'KUMA_URL is not set' }}</dd>
 <dt>Folder file</dt><dd>{{ folder_file }} — <span class="{{ 'ok' if folder_ok else 'bad' }}">{{ 'found' if folder_ok else 'not found' }}</span></dd></dl>
@@ -151,15 +155,10 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="pbar"><div class="pfill" id="pfill"></div></div>
 <div class="pline"><span id="pstage"></span><span id="ppct"></span></div></div>
 <form method="post" action="{{ url_for('sync_now') }}" class="row" id="syncform"><input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" id="syncbtn">Scan now</button></form></div>
+<button type="submit" id="syncbtn">Scan now</button></form></details>
 
-<div class="card" id="manual"><h2>Containers that need an action</h2>
-<p class="note">The helper adds or changes a monitor only when you select a button.</p>
-<p class="note" id="mscan">…</p><p class="note" id="mdefaults"></p>
-<div class="row" style="margin-top:.2rem"><button type="button" id="addall" disabled>Do all</button></div>
-<div id="mrows"></div></div>
-
-<form method="post" action="{{ url_for('save', section='app') }}" class="card" id="app"><h2>kuma-sync settings</h2>
+<details class="card" id="app"><summary><h2>kuma-sync settings</h2></summary>
+<form method="post" action="{{ url_for('save', section='app') }}">
 <p class="note">How this helper works: when it scans, and which containers it uses.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="sync_interval">Scan interval (seconds)</label><p class="hint">Time between two scans. A scan changes nothing. Minimum 30.</p>
@@ -167,10 +166,11 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <label for="exclude">Excluded containers</label><p class="hint">Container names. One for each line, or separated by commas.</p>
 <textarea id="exclude" name="exclude" rows="3">{{ s.exclude|join('\\n') }}</textarea>
 <label class="check"><input type="checkbox" name="include_stopped" {{ 'checked' if s.include_stopped }}> Also monitor stopped containers</label>
-<div class="row"><button type="submit">Save kuma-sync settings</button></div></form>
+<div class="row"><button type="submit">Save kuma-sync settings</button></div></form></details>
 
-<form method="post" action="{{ url_for('save', section='monitors') }}" class="card" id="monitors"><h2>Uptime Kuma monitor settings</h2>
-<p class="note">What the helper gives to the monitors that it creates in Uptime Kuma. Existing monitors do not change, except for the server IP, the custom addresses, and the checks for each container.</p>
+<details class="card" id="monitors"><summary><h2>Uptime Kuma monitor settings</h2></summary>
+<form method="post" action="{{ url_for('save', section='monitors') }}">
+<p class="note">What the helper gives to the monitors that it creates in Uptime Kuma. Existing monitors do not change. The server IP and the custom addresses are used when you change a monitor.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label for="server_ip">Server IP</label><p class="hint">LAN address of your server, without http:// and without a port. Used for the check <strong>Address</strong>.</p>
 <input id="server_ip" name="server_ip" type="text" maxlength="254" value="{{ s.server_ip }}">
@@ -193,32 +193,44 @@ MAIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <label class="check"><input type="checkbox" name="folder_groups" {{ 'checked' if s.folder_groups }}><span>Make groups from Folder View folders<br><span class="hint">A new monitor goes into its group when you add it. The helper does not move monitors that exist.</span></span></label>
 <label for="ungrouped_group">Group for containers in no folder</label><p class="hint">Optional. Leave empty for no group. Used only when folder groups are on.</p>
 <input id="ungrouped_group" name="ungrouped_group" type="text" maxlength="100" value="{{ s.ungrouped_group }}">
-<div class="row"><button type="submit">Save monitor settings</button></div></form>
+<div class="row"><button type="submit">Save monitor settings</button></div></form></details>
 
-<form method="post" action="{{ url_for('save', section='checks') }}" class="card" id="checks"><h2>Checks for each container</h2>
-<p class="note">What each container is checked by, and why. <strong>Container</strong> checks only that the container runs. This is the default. <strong>Address</strong> checks the web page. Without a web page, it checks the first TCP port. A button saves the choice at once.</p>
-<p class="hint"><strong>If a choice changes the check type, the helper replaces the monitor that it created. The history of the old monitor is lost.</strong> The helper changes the monitor only when you select the button in the list above. The list shows the containers that the helper monitors now.</p>
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="mrow"><label class="check"><input type="checkbox" id="selall"><span>Select all</span></label>
+<details class="card" id="containers" data-open="1"><summary><h2>Containers</h2></summary>
+<p class="note">Each row shows the monitor that the container has in Uptime Kuma now. The blue button is the type of that monitor. <strong>Container</strong> checks only that the container runs. <strong>Address</strong> checks the web page. Without a web page, it checks the first TCP port. Select the other button to change the monitor. The helper changes a monitor only when you select a button.</p>
+<p class="hint"><strong>A change of the type replaces the monitor. The history of the old monitor is lost.</strong> The page asks you first.</p>
+<p class="note" id="mscan">…</p><p class="note" id="mdefaults"></p>
+<div class="msg" id="mstatus" hidden></div>
+<div class="mrow" id="bulkbar"><label class="check"><input type="checkbox" id="selall"><span>Select all</span></label>
 <div class="mbtns seg"><span class="hint">Set the selected containers:</span>
-<button type="submit" name="bulk" value="container">Container</button><button type="submit" name="bulk" value="address">Address</button></div></div>
-{% if checks_error %}<div class="msg bad">{{ checks_error }}</div>{% endif %}
-{% if not checks and not checks_error %}<p class="note">No containers to show.</p>{% endif %}
-{% for r in checks %}<div class="mrow" id="c-{{ r.container }}"><div class="minfo">
-<div><label class="check" style="display:inline-flex;margin-right:.5rem"><input type="checkbox" name="sel" value="{{ r.container }}" aria-label="Select {{ r.container }}"></label><strong>{{ r.container }}</strong><span class="badge k-{{ r.kind }}">{{ r.kind_label }}</span>{% if not r.running %}<span class="badge stop">stopped</span>{% endif %}</div>
-<div class="hint">Checks: {{ r.checks }} · {{ r.reason }}</div>
-{% if r.other %}<div class="hint">{{ r.other }}</div>{% endif %}</div>
-<div class="mbtns seg" role="group" aria-label="Check for {{ r.container }}">
-<button type="submit" name="set" value="{{ r.container }}|container" aria-pressed="{{ 'true' if r.choice == 'container' else 'false' }}">Container</button>
-<button type="submit" name="set" value="{{ r.container }}|address" aria-pressed="{{ 'true' if r.choice == 'address' else 'false' }}">Address</button></div></div>
-{% endfor %}</form>
+<button type="button" id="bulk-container">Container</button><button type="button" id="bulk-address">Address</button></div></div>
+<div id="mrows"></div></details>
 
-<div class="card"><h2>Log</h2><pre id="log">…</pre></div>
+<details class="card" id="log-card"><summary><h2>Log</h2></summary>
+<pre id="log">…</pre>
+<form method="get" action="{{ url_for('download_log') }}" class="row"><button type="submit">Download log</button><span class="hint">The file has the last 300 lines that the helper keeps in memory.</span></form></details>
 </main>
 <script>
 const $=id=>document.getElementById(id);
-if($("selall")){$("selall").addEventListener("change",e=>{document.querySelectorAll('input[name="sel"]').forEach(b=>{b.checked=e.target.checked;});});}
 const CSRF=document.body.dataset.csrf;
+/* ---- sections that open and close. The state is kept in this browser only. ---- */
+(function(){
+  const cards=Array.from(document.querySelectorAll("details.card"));
+  let saved={};
+  try{saved=JSON.parse(localStorage.getItem("kuma-sync-open")||"{}")||{};}catch(e){saved={};}
+  cards.forEach(d=>{
+    if(Object.prototype.hasOwnProperty.call(saved,d.id)){d.open=!!saved[d.id];}else{d.open=d.dataset.open==="1";}
+    d.addEventListener("toggle",()=>{
+      saved[d.id]=d.open;
+      try{localStorage.setItem("kuma-sync-open",JSON.stringify(saved));}catch(e){}
+    });
+  });
+  function openTarget(){
+    const target=location.hash?document.getElementById(location.hash.slice(1)):null;
+    if(target&&target.tagName==="DETAILS"){target.open=true;target.scrollIntoView();}
+  }
+  openTarget();
+  window.addEventListener("hashchange",openTarget);
+})();
 let pending=false,clickTime=0,timer=null,seenVersion=-1;
 
 function el(tag,cls,text){const e=document.createElement(tag);if(cls){e.className=cls;}if(text!==undefined){e.textContent=text;}return e;}
@@ -247,54 +259,58 @@ function paint(d){
   return d.running||pending||recentOk||recentBad;
 }
 
-/* ---- manual mode: list of containers that need an action ---- */
-const ACTIONS={add:"Add monitor",replace:"Replace monitor",update:"Change address"};
-function rowFor(i,d){
-  const row=el("div","mrow");row.dataset.container=i.container;row.dataset.action=i.action;
+/* ---- the list of containers ---- */
+const KIND={docker:"container",http:"web page",port:"TCP port",other:"other type"};
+let rowsData=[],selected=new Set(),working=false;
+function isAddress(k){return k==="http"||k==="port";}
+function rowFor(i){
+  const row=el("div","mrow");row.dataset.container=i.container;
   const info=el("div","minfo");
-  const top=el("div");top.appendChild(el("strong",null,i.container));
+  const top=el("div");
+  const lab=el("label","check");lab.style.display="inline-flex";lab.style.marginRight=".5rem";
+  const cb=el("input");cb.type="checkbox";cb.checked=selected.has(i.container);cb.setAttribute("aria-label","Select "+i.container);
+  cb.onchange=()=>{if(cb.checked){selected.add(i.container);}else{selected.delete(i.container);}$("selall").checked=selected.size===rowsData.length;};
+  lab.appendChild(cb);top.appendChild(lab);
+  top.appendChild(el("strong",null,i.container));
   top.appendChild(el("span","badge "+(i.running?"run":"stop"),i.running?"running":"stopped"));
   info.appendChild(top);
-  info.appendChild(el("div","hint","Checks: "+i.checks));
-  if(i.action==="replace"){info.appendChild(el("div","hint","Replaces the old monitor. Its history is lost."));}
-  else if(i.action==="update"){info.appendChild(el("div","hint","Changes the address of the monitor. The history stays."));}
-  else{info.appendChild(el("div","hint","Monitor name: "+i.monitor_name+" · "+d.line));}
+  info.appendChild(el("div","hint",i.current?("Monitor: "+i.current_text):("No monitor yet. Monitor name: "+i.monitor_name)));
+  if(i.by_hand){info.appendChild(el("div","hint","You made this monitor. Change it in Uptime Kuma. The helper does not change it."));}
+  if(i.stale==="update"){info.appendChild(el("div","hint","The address of the container changed. Select Address to change the monitor to "+i.address_text+"."));}
+  if(i.stale==="replace"){info.appendChild(el("div","hint","The address of the container changed. Select Address to replace the monitor with "+i.address_text+"."));}
+  if(!i.can_address){info.appendChild(el("div","hint",i.address_reason));}
+  else if(!i.current||i.current==="docker"){info.appendChild(el("div","hint","Address: "+i.address_text));}
   info.appendChild(el("div","hint mmsg"));
-  const btns=el("div","mbtns");
-  const add=el("button",null,ACTIONS[i.action]||"Add monitor");add.type="button";add.className="addbtn";add.onclick=()=>addOne(row,i.container);
-  const ex=el("button","plain","Exclude");ex.type="button";ex.className="plain exbtn";ex.onclick=()=>excludeOne(row,i.container);
-  btns.appendChild(add);btns.appendChild(ex);row.appendChild(info);row.appendChild(btns);
+  const btns=el("div","mbtns seg");btns.setAttribute("role","group");btns.setAttribute("aria-label","Check of "+i.container);
+  const c=el("button",null,"Container");c.type="button";c.setAttribute("aria-pressed",i.current==="docker"?"true":"false");
+  const a=el("button",null,"Address");a.type="button";a.setAttribute("aria-pressed",isAddress(i.current)?"true":"false");
+  if(i.by_hand||i.current==="other"){c.disabled=true;a.disabled=true;}
+  if(!i.can_address){a.disabled=true;}
+  c.onclick=()=>change([i.container],"container");a.onclick=()=>change([i.container],"address");
+  const ex=el("button","plain","Exclude");ex.type="button";ex.onclick=()=>excludeOne(row,i.container);
+  btns.appendChild(c);btns.appendChild(a);btns.appendChild(ex);row.appendChild(info);row.appendChild(btns);
   return row;
 }
-function setBusy(row,on,text){
-  row.querySelectorAll("button").forEach(b=>{b.disabled=on;});
-  if(text!==undefined){row.querySelector(".mmsg").textContent=text;row.querySelector(".mmsg").className="hint mmsg";}
-}
-function showRow(row,text,bad){const m=row.querySelector(".mmsg");m.textContent=text;m.className="hint mmsg "+(bad?"bad":"ok");}
-function removeRow(row){
-  const sec=row.parentElement;row.remove();
-  if(!sec.querySelector(".mrow")){sec.remove();}
-  const left=document.querySelectorAll(".mrow").length;
-  $("addall").disabled=left===0;
-  if(left===0){$("mrows").appendChild(el("p","note","Every container has a correct monitor."));}
-}
-async function loadPending(){
-  if(!$("manual")){return;}
-  const r=await fetch("/api/pending",{credentials:"same-origin"});
+function showStatus(text,bad){const m=$("mstatus");m.hidden=!text;m.textContent=text||"";m.className="msg"+(bad?" bad":"");}
+function setBusy(on){document.querySelectorAll("#containers button").forEach(b=>{b.disabled=on;});}
+async function loadRows(){
+  const r=await fetch("/api/rows",{credentials:"same-origin"});
   if(!r.ok){return;}
-  const d=await r.json();seenVersion=d.version;
+  const d=await r.json();seenVersion=d.version;rowsData=d.rows;
   $("mscan").textContent=d.scanned_at?("Last scan: "+d.scanned_at):"No scan yet. Select Scan now.";
   $("mdefaults").textContent=d.defaults;
+  selected=new Set(Array.from(selected).filter(n=>rowsData.some(x=>x.container===n)));
+  $("selall").checked=rowsData.length>0&&selected.size===rowsData.length;
   const box=$("mrows");box.textContent="";
-  $("addall").disabled=d.items.length===0;
-  if(!d.items.length){if(d.scanned_at){box.appendChild(el("p","note","Every container has a correct monitor."));}return;}
+  if(!rowsData.length){if(d.scanned_at){box.appendChild(el("p","note","No containers to show."));}return;}
   const groups={};
-  d.items.forEach(i=>{const g=i.group||"No group";(groups[g]=groups[g]||[]).push(i);});
-  const names=Object.keys(groups).filter(g=>g!=="No group").sort();
-  if(groups["No group"]){names.push("No group");}
+  rowsData.forEach(i=>{const g=i.group||"";(groups[g]=groups[g]||[]).push(i);});
+  const names=Object.keys(groups).filter(g=>g!=="").sort();
+  if(groups[""]){names.push("");}
   names.forEach(g=>{
-    const sec=el("div","grp");sec.appendChild(el("h3",null,g));
-    groups[g].forEach(i=>sec.appendChild(rowFor(i,d)));box.appendChild(sec);
+    const sec=el("div","grp");
+    if(names.length>1||g!==""){sec.appendChild(el("h3",null,g||"No group"));}
+    groups[g].forEach(i=>sec.appendChild(rowFor(i)));box.appendChild(sec);
   });
 }
 async function callJson(url,fields){
@@ -303,44 +319,54 @@ async function callJson(url,fields){
   if(d.version!==undefined){seenVersion=d.version;}
   return {ok:r.ok,data:d,status:r.status};
 }
-async function addOne(row,name){
-  setBusy(row,true,"Working…");
+function needsReplace(i,choice){
+  if(i.by_hand||!i.current){return false;}
+  if(choice==="container"){return isAddress(i.current);}
+  return i.current==="docker"||i.stale==="replace";
+}
+function needsAny(i,choice){
+  if(i.by_hand||i.current==="other"){return false;}
+  if(choice==="container"){return i.current!=="docker";}
+  return i.can_address&&(!isAddress(i.current)||i.stale!=="");
+}
+async function change(names,choice){
+  if(working){return;}
+  const items=names.map(n=>rowsData.find(x=>x.container===n)).filter(Boolean);
+  const todo=items.filter(i=>needsAny(i,choice));
+  const skipped=items.filter(i=>!needsAny(i,choice)&&(i.by_hand||i.current==="other"||(choice==="address"&&!i.can_address)));
+  const skipText=skipped.length?(" Skipped: "+skipped.map(i=>i.container+(i.by_hand?" (you made the monitor)":i.current==="other"?" (other monitor type)":" (no address)")).join(", ")+"."):"";
+  if(!todo.length){showStatus("Nothing to change."+skipText,false);return;}
+  const repl=todo.filter(i=>needsReplace(i,choice));
+  if(repl.length&&!confirm("Replace "+repl.length+" monitor(s)? The history of the old monitor is lost: "+repl.map(i=>i.container).join(", ")+".")){return;}
+  working=true;setBusy(true);showStatus("Working…",false);
+  let msg="",bad=false;
   try{
-    const r=await callJson("/manual/add",[["container",name]]);
-    const res=(r.data.results||[])[0];
-    if(r.ok&&res&&res.ok){showRow(row,res.message,false);setTimeout(()=>removeRow(row),1500);}
-    else{setBusy(row,false);showRow(row,(res&&res.message)||r.data.message||("Error "+r.status),true);}
-  }catch(e){setBusy(row,false);showRow(row,"The request failed.",true);}
-  poll();
+    const r=await callJson("/containers/set",[["choice",choice]].concat(todo.map(i=>["container",i.container])));
+    const res=r.data.results||[];
+    const ok=res.filter(x=>x.ok),fail=res.filter(x=>!x.ok);
+    msg=ok.length+" changed."+(fail.length?(" "+fail.length+" failed: "+fail.map(x=>x.container+": "+x.message).join(" · ")):"");
+    bad=fail.length>0;
+    if(!res.length){msg=r.data.message||("Error "+r.status);bad=true;}
+    else{msg+=skipText;}
+  }catch(e){msg="The request failed.";bad=true;}
+  working=false;setBusy(false);
+  await loadRows();showStatus(msg,bad);poll();
 }
 async function excludeOne(row,name){
-  setBusy(row,true,"Excluding…");
+  if(working){return;}
+  working=true;setBusy(true);
   try{
-    const r=await callJson("/manual/exclude",[["container",name]]);
-    if(r.ok&&r.data.ok){showRow(row,"Excluded.",false);setTimeout(()=>removeRow(row),1000);}
-    else{setBusy(row,false);showRow(row,r.data.message||("Error "+r.status),true);}
-  }catch(e){setBusy(row,false);showRow(row,"The request failed.",true);}
+    const r=await callJson("/containers/exclude",[["container",name]]);
+    showStatus(r.ok&&r.data.ok?("Excluded "+name+"."):(r.data.message||("Error "+r.status)),!(r.ok&&r.data.ok));
+  }catch(e){showStatus("The request failed.",true);}
+  working=false;setBusy(false);await loadRows();
 }
-async function addAll(){
-  const rows=Array.from(document.querySelectorAll(".mrow"));
-  const count=a=>rows.filter(r=>r.dataset.action===a).length;
-  let question="Add "+count("add")+", replace "+count("replace")+", and change the address of "+count("update")+" monitors?";
-  if(count("replace")){question+=" The history of the replaced monitors is lost.";}
-  if(!rows.length||!confirm(question)){return;}
-  $("addall").disabled=true;
-  rows.forEach(r=>setBusy(r,true,"Waiting…"));
-  try{
-    const r=await callJson("/manual/add",rows.map(r=>["container",r.dataset.container]));
-    const byName={};(r.data.results||[]).forEach(x=>{byName[x.container]=x;});
-    rows.forEach(row=>{
-      const res=byName[row.dataset.container];
-      if(res&&res.ok){showRow(row,res.message,false);setTimeout(()=>removeRow(row),1500);}
-      else{setBusy(row,false);showRow(row,res?res.message:(r.data.message||"No result."),true);}
-    });
-  }catch(e){rows.forEach(row=>{setBusy(row,false);showRow(row,"The request failed.",true);});}
-  if($("mrows").querySelector(".mrow")){$("addall").disabled=false;}
-  poll();
-}
+$("selall").addEventListener("change",e=>{
+  selected=e.target.checked?new Set(rowsData.map(x=>x.container)):new Set();
+  document.querySelectorAll('#mrows input[type="checkbox"]').forEach(b=>{b.checked=e.target.checked;});
+});
+$("bulk-container").addEventListener("click",()=>{if(!selected.size){showStatus("Select at least one container first.",true);return;}change(Array.from(selected),"container");});
+$("bulk-address").addEventListener("click",()=>{if(!selected.size){showStatus("Select at least one container first.",true);return;}change(Array.from(selected),"address");});
 
 async function poll(){
   clearTimeout(timer);
@@ -356,7 +382,7 @@ async function poll(){
       const log=$("log");const atEnd=log.scrollTop+log.clientHeight>=log.scrollHeight-20;
       log.textContent=d.log.join("\\n");if(atEnd){log.scrollTop=log.scrollHeight;}
       busy=paint(d)||d.running;
-      if($("manual")&&d.pending_version!==seenVersion&&!d.running){loadPending();}
+      if(d.rows_version!==seenVersion&&!d.running&&!working){loadRows();}
     }
   }catch(e){}
   timer=setTimeout(poll,busy?1000:3000);
@@ -372,7 +398,6 @@ $("syncform").addEventListener("submit",async e=>{
   }catch(err){}
   poll();
 });
-if($("addall")){$("addall").addEventListener("click",addAll);}
 
 poll();
 </script></body></html>"""
@@ -381,7 +406,6 @@ poll();
 def describe_defaults(s):
     """Text for the list of containers: what a new monitor gets."""
     parts = [
-        "container or address check (see Checks for each container)",
         f"check every {s['monitor_interval']} s",
         f"{s['monitor_retries']} retries",
         f"retry every {s['retry_interval']} s",
@@ -443,18 +467,12 @@ def logout():
 @login_required
 def index():
     settings = sync.load_settings()
-    try:
-        checks, checks_error = sync.plan(settings), ""
-    except Exception as exc:  # The page must work if Docker does not answer.
-        checks, checks_error = [], f"Cannot read the Docker containers: {exc}"
     return render_template_string(
         MAIN_PAGE,
         style=STYLE,
         version=sync.__version__,
         csrf=csrf_token(),
         s=settings,
-        checks=checks,
-        checks_error=checks_error,
         messages=get_flashed_messages(),
         kuma_url=sync.KUMA_URL,
         folder_file=sync.FOLDER_FILE,
@@ -465,29 +483,11 @@ def index():
 SECTIONS = {
     "app": {"title": "kuma-sync settings"},
     "monitors": {"title": "Monitor settings"},
-    "checks": {"title": "Container checks"},
 }
 
 
 def _raw_values(section, f, old):
     """Read only the fields of one section. A save in one section never changes the other."""
-    if section == "checks":
-        # A button sets one container ("set") or the selected containers ("bulk").
-        # The choices for other containers stay.
-        checks = dict(old["checks"])
-        if f.get("bulk"):
-            changes = {name: f["bulk"] for name in f.getlist("sel")}
-        else:
-            name, _, choice = f.get("set", "").partition("|")
-            changes = {name: choice}
-        for name, choice in changes.items():
-            if choice == "address":
-                checks[name] = "address"
-            elif choice == "container":
-                checks.pop(name, None)
-            else:
-                checks[name] = choice  # clean_checks gives the error
-        return {"checks": checks}
     if section == "app":
         return {
             "sync_interval": f.get("sync_interval", ""),
@@ -516,21 +516,6 @@ def save(section):
         abort(404)
     check_csrf()
     title = SECTIONS[section]["title"]
-    anchor = section
-    if section == "checks":
-        if request.form.get("bulk"):
-            if request.form["bulk"] not in sync.CHECK_VALUES:
-                flash("Choose Address or Container for the selected containers.")
-                return redirect(url_for("index", _anchor=section))
-            if not request.form.getlist("sel"):
-                flash("Select at least one container first.")
-                return redirect(url_for("index", _anchor=section))
-        else:
-            name, _, choice = request.form.get("set", "").partition("|")
-            if choice not in sync.CHECK_VALUES or not name:
-                flash("Choose Address or Container for a container.")
-                return redirect(url_for("index", _anchor=section))
-            anchor = f"c-{name}"
     old = sync.load_settings()
     settings, errors = sync.clean_settings(_raw_values(section, request.form, old), old)
     if errors:
@@ -545,16 +530,9 @@ def save(section):
         return redirect(url_for("index", _anchor=section))
     worker.set_interval(settings["sync_interval"])
     sync.log.info("%s saved from the web page.", title)
-    if section == "checks":
-        if request.form.get("bulk"):
-            count = len(request.form.getlist("sel"))
-            flash(f"{count} containers set to {request.form['bulk']}. A scan starts now.")
-        else:
-            flash(f"{name}: the check is now {choice}. A scan starts now.")
-    else:
-        flash(f"{title} saved. A scan starts now.")
-    worker.run_now()  # The list of containers that need an action can be different now.
-    return redirect(url_for("index", _anchor=anchor))
+    flash(f"{title} saved. A scan starts now.")
+    worker.run_now()  # The list can be different now.
+    return redirect(url_for("index", _anchor=section))
 
 
 @app.route("/sync", methods=["POST"])
@@ -568,29 +546,29 @@ def sync_now():
     return redirect(url_for("index"))
 
 
-@app.route("/manual/add", methods=["POST"])
+@app.route("/containers/set", methods=["POST"])
 @login_required
-def manual_add():
+def containers_set():
     check_csrf()
-    if request.form.get("all") == "1":
-        names = None
-    else:
-        names = [n.strip() for n in request.form.getlist("container") if n.strip()][:200]
-        if not names:
-            return jsonify(ok=False, message="No container given.", results=[],
-                           version=worker.pending_version), 400
-    results = worker.add_manual(names)
-    return jsonify(results=results, version=worker.pending_version)
+    choice = request.form.get("choice", "")
+    names = list(dict.fromkeys(n.strip() for n in request.form.getlist("container") if n.strip()))[:200]
+    if choice not in sync.CHOICES or not names:
+        return jsonify(ok=False, message="Give a choice (container or address) and a container.", results=[],
+                       version=worker.rows_version), 400
+    results = worker.change([(n, choice) for n in names])
+    for r in results:
+        r.pop("row", None)  # The page reads the new rows with /api/rows.
+    return jsonify(results=results, version=worker.rows_version)
 
 
-@app.route("/manual/exclude", methods=["POST"])
+@app.route("/containers/exclude", methods=["POST"])
 @login_required
-def manual_exclude():
+def containers_exclude():
     check_csrf()
     name = request.form.get("container", "").strip()
-    if name not in {p["container"] for p in worker.pending}:
+    if name not in {r["container"] for r in worker.rows}:
         return jsonify(ok=False, message="This container is not in the list.",
-                       version=worker.pending_version), 404
+                       version=worker.rows_version), 404
     settings = sync.load_settings()
     if name not in settings["exclude"]:
         settings["exclude"].append(name)
@@ -598,23 +576,39 @@ def manual_exclude():
         sync.save_settings(settings)
     except OSError as exc:
         return jsonify(ok=False, message=f"Cannot save the settings: {exc}",
-                       version=worker.pending_version), 500
-    worker.remove_pending([name])
+                       version=worker.rows_version), 500
+    worker.remove_rows([name])
     sync.log.info('Container "%s" added to the excluded containers from the web page.', name)
-    return jsonify(ok=True, version=worker.pending_version)
+    return jsonify(ok=True, version=worker.rows_version)
 
 
-@app.route("/api/pending")
+@app.route("/api/rows")
 @login_required
-def pending_api():
+def rows_api():
     s = sync.load_settings()
     return jsonify(
-        items=worker.pending,
+        rows=worker.rows,
         scanned_at=worker.scanned_at,
-        version=worker.pending_version,
-        line=f"check every {s['monitor_interval']} s, {s['monitor_retries']} retries",
+        version=worker.rows_version,
         defaults=describe_defaults(s),
     )
+
+
+@app.route("/log/download")
+@login_required
+def download_log():
+    now = time.localtime()
+    lines = list(sync.LOG_BUFFER)
+    head = [
+        f"kuma-sync v{sync.__version__} log, downloaded {time.strftime('%Y-%m-%d %H:%M:%S', now)}",
+        f"{len(lines)} lines. The helper keeps the last {sync.LOG_BUFFER.maxlen} lines in memory. "
+        "It loses them when the container restarts.",
+        "",
+    ]
+    name = "kuma-sync-log-" + time.strftime("%Y%m%d-%H%M%S", now) + ".txt"
+    resp = app.response_class("\n".join(head + lines) + "\n", mimetype="text/plain")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{name}"'
+    return resp
 
 
 @app.route("/api/status")
